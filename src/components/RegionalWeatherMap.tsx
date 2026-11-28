@@ -60,6 +60,7 @@ import {
   formatWindSpeed,
   interpretWeatherCode,
 } from '../utils/weatherCodes';
+import { FallbackWeatherMap } from './FallbackWeatherMap';
 import { WeatherFieldOverlay } from './WeatherFieldOverlay';
 import { WeatherGlyph } from './WeatherGlyph';
 
@@ -1104,15 +1105,29 @@ export const RegionalWeatherMap: React.FC<RegionalWeatherMapProps> = ({
                 </GoogleMap>
               </APIProvider>
             ) : (
-              <div className="h-full w-full flex flex-col items-center justify-center p-6 text-center">
-                <AlertTriangle size={28} className="text-amber-600 mb-2" />
-                <p className="text-sm font-semibold text-slate-900 dark:text-slate-100">
-                  Google Maps API key not configured
-                </p>
-                <p className="text-xs text-slate-500 dark:text-slate-400 mt-1 max-w-sm">
-                  Set VITE_GOOGLE_MAPS_API_KEY in your environment to render the interactive map canvas.
-                </p>
-              </div>
+              <FallbackWeatherMap
+                targetCenter={cameraTarget.center}
+                targetZoom={cameraTarget.zoom}
+                cameraNonce={cameraTarget.nonce}
+                allReadings={readings}
+                visibleStations={visibleListStations}
+                frameIndex={frameIndex}
+                overlayMode={overlayMode}
+                overlayVisible={overlayVisible}
+                showHazards={showHazards}
+                alerts={officialAlerts}
+                unit={unit}
+                theme={theme}
+                selectedStationId={selectedReading?.station.id ?? null}
+                infoWindowStationId={infoWindowStationId}
+                onSelectStation={(r) => {
+                  setSelectedStationId(r.station.id);
+                  setInfoWindowStationId(r.station.id);
+                }}
+                onCloseInfoWindow={() => setInfoWindowStationId(null)}
+                onInspectCityForecast={onInspectCityForecast}
+                onViewportIdle={handleViewportIdle}
+              />
             )}
           </div>
 

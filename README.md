@@ -23,7 +23,8 @@ src/
 ├── types/
 │   └── weather.ts                  # TypeScript interfaces for forecast, map, hazard, and alert data
 ├── utils/
-│   └── weatherCodes.ts             # WMO code interpreter, unit converters, UV/AQI evaluators, briefing generator
+│   ├── weatherCodes.ts             # WMO code interpreter, unit converters, UV/AQI evaluators, briefing generator
+│   └── fieldRenderer.ts            # Shared IDW spatial field rasterizer & wind vector arrow renderer
 ├── services/
 │   ├── weatherApi.ts               # Open-Meteo forecast/AQI/geocoding & BigDataCloud reverse geocoding
 │   └── regionalWeatherApi.ts       # Multi-point batch weather, NWP model routing, hazard scoring, public alerts
@@ -34,19 +35,21 @@ src/
     ├── ExtendedForecast.tsx        # 7-day temperature range bars & expandable daily details
     ├── AirQualityPanel.tsx         # US AQI gauge & particulate pollutant breakdown
     ├── WeatherFieldOverlay.tsx     # Google Maps OverlayView HTML5 2D canvas field & wind vector renderer
-    └── RegionalWeatherMap.tsx      # Interactive Google Map, overlays, 6h timelapse, hazards & alert inspector
+    ├── FallbackWeatherMap.tsx      # Interactive OSM/CARTO fallback map used when no Google Maps key is set
+    └── RegionalWeatherMap.tsx      # Interactive Regional Map, overlays, 6h timelapse, hazards & alert inspector
 ```
 
 ## External Data Sources & APIs
 
 - **Open-Meteo** (`api.open-meteo.com`, `air-quality-api.open-meteo.com`, `geocoding-api.open-meteo.com`): Global forecasts, zoom-adaptive regional models, air quality, and city search.
-- **Google Maps Platform** (`@vis.gl/react-google-maps` & `weather.googleapis.com`): Interactive base map, `AdvancedMarker` / `InfoWindow` / `Polygon` / `Circle` overlays, and official public weather alerts.
-- **NOAA National Weather Service** (`api.weather.gov`): Fallback active alert polygons for US coordinates.
+- **Google Maps Platform** (`@vis.gl/react-google-maps` & `weather.googleapis.com`): Interactive base map, `AdvancedMarker` / `InfoWindow` / `Polygon` / `Circle` overlays, and official public weather alerts when `VITE_GOOGLE_MAPS_API_KEY` is configured.
+- **OpenStreetMap / CARTO** (`basemaps.cartocdn.com`): Automatic interactive slippy-tile fallback base map when running locally without a Google Maps API key.
+- **NOAA National Weather Service** (`api.weather.gov`): Active alert polygons for US coordinates.
 - **BigDataCloud** (`api.bigdatacloud.net`): Client-side reverse geocoding for browser geolocation.
 
 ## Setup & Scripts
 
-1. Copy `.env.example` to `.env` and configure `VITE_GOOGLE_MAPS_API_KEY` (required for the interactive Google Map canvas and Google Weather public alerts).
+1. *(Optional for localhost)* The Regional Map automatically renders an interactive OpenStreetMap/CARTO fallback map when `VITE_GOOGLE_MAPS_API_KEY` is unset. To use Google Maps on `localhost`, copy `.env.example` to `.env`, set `VITE_GOOGLE_MAPS_API_KEY`, and ensure `http://localhost:3000/*` is allowed in your Google Cloud API key HTTP referrer restrictions.
 2. Install dependencies and start development:
 
 ```bash
