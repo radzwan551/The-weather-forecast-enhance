@@ -6,6 +6,7 @@ interface WeatherFieldOverlayProps {
   readings: StationWeatherReading[];
   mode: WeatherOverlayMode;
   visible: boolean;
+  frameIndex: number; // 0 = Now, 1..6 = +1h..+6h timelapse
 }
 
 interface ProjectedPoint {
@@ -56,10 +57,10 @@ const THERMAL_STOPS: Array<{ v: number; rgba: [number, number, number, number] }
 
 const PRECIP_STOPS: Array<{ v: number; rgba: [number, number, number, number] }> = [
   { v: 0, rgba: [56, 189, 248, 0] },      // Dry transparent
-  { v: 20, rgba: [56, 189, 248, 35] },    // Very light mist
-  { v: 45, rgba: [14, 165, 233, 95] },    // Moderate rain
-  { v: 70, rgba: [37, 99, 235, 130] },    // Heavy rain
-  { v: 90, rgba: [124, 58, 237, 155] },   // Intense storm cell
+  { v: 18, rgba: [56, 189, 248, 40] },    // Very light mist
+  { v: 42, rgba: [14, 165, 233, 98] },    // Moderate rain
+  { v: 68, rgba: [37, 99, 235, 135] },    // Heavy rain
+  { v: 88, rgba: [124, 58, 237, 160] },   // Intense storm cell
 ];
 
 const WIND_STOPS: Array<{ v: number; rgba: [number, number, number, number] }> = [
@@ -73,10 +74,11 @@ export const WeatherFieldOverlay: React.FC<WeatherFieldOverlayProps> = ({
   readings,
   mode,
   visible,
+  frameIndex,
 }) => {
   const map = useMap();
-  const latestDataRef = useRef({ readings, mode, visible });
-  latestDataRef.current = { readings, mode, visible };
+  const latestDataRef = useRef({ readings, mode, visible, frameIndex });
+  latestDataRef.current = { readings, mode, visible, frameIndex };
 
   const overlayRef = useRef<google.maps.OverlayView | null>(null);
 
@@ -111,8 +113,12 @@ export const WeatherFieldOverlay: React.FC<WeatherFieldOverlayProps> = ({
         const projection = this.getProjection();
         if (!canvas || !offscreen || !projection) return;
 
-        const { readings: curReadings, mode: curMode, visible: isVisible } =
-          latestDataRef.current;
+        const {
+          readings: curReadings,
+          mode: curMode,
+          visible: isVisible,
+          frameIndex: curFrame,
+        } = latestDataRef.current;
 
         const mapDiv = map?.getDiv();
         const width = mapDiv?.clientWidth || 800;
@@ -146,7 +152,7 @@ export const WeatherFieldOverlay: React.FC<WeatherFieldOverlayProps> = ({
         if (!ctx) return;
         ctx.clearRect(0, 0, width, height);
 
-        // Project stations into viewport coordinates
+        // Project stations into viewport coordinates using the active timelapse hour frame
         const projected: ProjectedPoint[] = [];
         for (const r of curReadings) {
           const px = projection.fromLatLngToDivPixel(
@@ -155,27 +161,33 @@ export const WeatherFieldOverlay: React.FC<WeatherFieldOverlayProps> = ({
           if (!px) continue;
           const x = px.x - left;
           const y = px.y - top;
-          // Combine 12h rain probability and actual rainfall intensity
-          const rainBoost = Math.min(35, r.rainSumNext12h * 2 + r.precipitationNow * 8);
-          const precipScore = Math.min(100, r.rainProbNext12h * 0.75 + rainBoost);
 
-          // Wind direction is meteorological "FROM" bearing; air flows +180 deg
-          const flowDeg = (r.windDirection + 180) % 360;
+          const frame = r.hourlyFrames[curFrame] ?? r.hourlyFrames[0];
+          const temp = frame ? frame.temperature : r.temperature;
+          const rainProb = frame ? frame.rainProb : r.rainProbNext12h;
+          const precipVol = frame ? frame.precipitation : r.precipitationNow;
+          const windSpd = frame ? frame.windSpeed : r.windSpeed;
+          const windDir = frame ? frame.windDirection : r.windDirection;
+
+          // Combine hourly rain probability and hourly mm/h intensity
+          const rainBoost = Math.min(45, precipVol * 14);
+          const precipScore = Math.min(100, rainProb * 0.72 + rainBoost);
+
+          const flowDeg = (windDir + 180) % 360;
           const windRad = ((flowDeg - 90) * Math.PI) / 180;
 
           projected.push({
             x,
             y,
-            temp: r.temperature,
+            temp,
             precipScore,
-            windSpeed: r.windSpeed,
+            windSpeed: windSpd,
             windRad,
           });
         }
 
         if (projected.length === 0) return;
 
-        // Low-res grid for fast IDW interpolation, upscaled smoothly
         const step = 12;
         const gw = Math.max(8, Math.ceil(width / step));
         const gh = Math.max(8, Math.ceil(height / step));
@@ -187,8 +199,7 @@ export const WeatherFieldOverlay: React.FC<WeatherFieldOverlayProps> = ({
         const imgData = octx.createImageData(gw, gh);
         const data = imgData.data;
 
-        // Compute average inter-station pixel scale to bound influence radius cleanly
-        const influenceRadiusSq = Math.pow(Math.max(width, height) * 0.65, 2);
+        const influenceRadiusSq = Math.pow(Math.max(width, height) * 0.68, 2);
 
         for (let gy = 0; gy < gh; gy++) {
           const py = gy * step + step * 0.5;
@@ -203,7 +214,7 @@ export const WeatherFieldOverlay: React.FC<WeatherFieldOverlayProps> = ({
               const p = projected[i];
               const dx = px - p.x;
               const dy = py - p.y;
-              const distSq = dx * dx + dy * dy + 220; // softening factor
+              const distSq = dx * dx + dy * dy + 220;
               if (distSq < minDistSq) minDistSq = distSq;
 
               const w = 1 / Math.pow(distSq, 1.35);
@@ -218,9 +229,10 @@ export const WeatherFieldOverlay: React.FC<WeatherFieldOverlayProps> = ({
             }
 
             const interpolated = weightSum > 0 ? valSum / weightSum : 0;
-
-            // Fade smoothly beyond station coverage perimeter
-            const edgeFade = Math.max(0, Math.min(1, 1 - (minDistSq / influenceRadiusSq) * 0.85));
+            const edgeFade = Math.max(
+              0,
+              Math.min(1, 1 - (minDistSq / influenceRadiusSq) * 0.85)
+            );
 
             let rgba: [number, number, number, number];
             if (curMode === 'thermal') {
@@ -247,7 +259,6 @@ export const WeatherFieldOverlay: React.FC<WeatherFieldOverlayProps> = ({
         ctx.drawImage(offscreen, 0, 0, width, height);
         ctx.restore();
 
-        // Draw directional wind vector arrows across a clean lattice in Wind mode
         if (curMode === 'wind') {
           const spacing = 56;
           ctx.save();
@@ -297,7 +308,6 @@ export const WeatherFieldOverlay: React.FC<WeatherFieldOverlayProps> = ({
               ctx.beginPath();
               ctx.moveTo(x1, y1);
               ctx.lineTo(x2, y2);
-              // Arrowhead
               const headLen = 5.5;
               ctx.lineTo(
                 x2 - headLen * Math.cos(angle - Math.PI / 6),
@@ -331,10 +341,9 @@ export const WeatherFieldOverlay: React.FC<WeatherFieldOverlayProps> = ({
     };
   }, [map]);
 
-  // Redraw immediately whenever overlay mode, readings, or visibility toggles
   useEffect(() => {
     overlayRef.current?.draw();
-  }, [readings, mode, visible]);
+  }, [readings, mode, visible, frameIndex]);
 
   return null;
 };

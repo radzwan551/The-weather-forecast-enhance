@@ -16,18 +16,23 @@ import {
   ExternalLink,
   Flame,
   Layers,
+  Pause,
+  Play,
   RefreshCw,
+  RotateCcw,
   Snowflake,
   Thermometer,
   Wind,
 } from 'lucide-react';
 import {
   buildSurroundingStations,
+  buildViewportGridStations,
   fetchOfficialAlerts,
   fetchRegionWeather,
   findNearestRegionId,
   getRegionPreset,
   REGION_PRESETS,
+  selectRegionalWeatherModel,
 } from '../services/regionalWeatherApi';
 import {
   HazardKind,
@@ -37,11 +42,13 @@ import {
   SavedLocation,
   StationWeatherReading,
   TemperatureUnit,
+  WeatherModelInfo,
   WeatherOverlayMode,
 } from '../types/weather';
 import {
   convertTempNumber,
   formatCardinalDirection,
+  formatHourLabel,
   formatTemp,
   formatWindSpeed,
   interpretWeatherCode,
@@ -57,9 +64,57 @@ interface RegionalWeatherMapProps {
   onInspectCityForecast: (loc: SavedLocation) => void;
 }
 
+interface ViewportSnapshot {
+  zoom: number;
+  center: { lat: number; lng: number };
+  bounds: { north: number; south: number; east: number; west: number };
+}
+
 const MAPS_API_KEY = (import.meta.env.VITE_GOOGLE_MAPS_API_KEY as string | undefined) || '';
 
 const OVERLAY_ORDER: WeatherOverlayMode[] = ['precipitation', 'thermal', 'wind'];
+
+function getReadingAtFrame(reading: StationWeatherReading, frameIndex: number) {
+  const frame = reading.hourlyFrames[frameIndex] ?? reading.hourlyFrames[0];
+  if (!frame || frameIndex === 0) {
+    return {
+      time: frame?.time ?? '',
+      temperature: reading.temperature,
+      apparentTemperature: reading.apparentTemperature,
+      weatherCode: reading.weatherCode,
+      isDay: reading.isDay,
+      precipitation: reading.precipitationNow,
+      rainProb: reading.rainProbNext12h,
+      windSpeed: reading.windSpeed,
+      windDirection: reading.windDirection,
+      windGusts: reading.windGusts,
+      cape: reading.cape,
+      lightningRisk: reading.lightningRisk,
+    };
+  }
+
+  const lightningRisk: 'High' | 'Elevated' | 'Low' =
+    frame.weatherCode >= 95
+      ? 'High'
+      : frame.cape >= 500 && frame.rainProb >= 35
+        ? 'Elevated'
+        : 'Low';
+
+  return {
+    time: frame.time,
+    temperature: frame.temperature,
+    apparentTemperature: frame.apparentTemperature,
+    weatherCode: frame.weatherCode,
+    isDay: frame.isDay,
+    precipitation: frame.precipitation,
+    rainProb: frame.rainProb,
+    windSpeed: frame.windSpeed,
+    windDirection: frame.windDirection,
+    windGusts: frame.windGusts,
+    cape: frame.cape,
+    lightningRisk,
+  };
+}
 
 function getTempBadgeColors(tempCelsius: number): { bg: string; text: string; border: string } {
   if (tempCelsius <= 0) return { bg: '#EFF6FF', text: '#1E3A8A', border: '#93C5FD' };
@@ -106,16 +161,69 @@ const MapCameraAndHazardOverlays: React.FC<{
   targetZoom: number;
   cameraNonce: number;
   readings: StationWeatherReading[];
+  frameIndex: number;
   showHazards: boolean;
   alerts: OfficialWeatherAlert[];
-}> = ({ targetCenter, targetZoom, cameraNonce, readings, showHazards, alerts }) => {
+  onViewportIdle: (snapshot: ViewportSnapshot) => void;
+}> = ({
+  targetCenter,
+  targetZoom,
+  cameraNonce,
+  readings,
+  frameIndex,
+  showHazards,
+  alerts,
+  onViewportIdle,
+}) => {
   const map = useMap();
+  const ignoreNextIdleRef = useRef<boolean>(false);
+  const onViewportIdleRef = useRef(onViewportIdle);
+  onViewportIdleRef.current = onViewportIdle;
 
   useEffect(() => {
     if (!map) return;
+    ignoreNextIdleRef.current = true;
     map.panTo(targetCenter);
     map.setZoom(targetZoom);
   }, [map, targetCenter, targetZoom, cameraNonce]);
+
+  useEffect(() => {
+    if (!map || typeof google === 'undefined' || !google.maps) return;
+
+    let timer: number | null = null;
+    const listener = map.addListener('idle', () => {
+      if (ignoreNextIdleRef.current) {
+        ignoreNextIdleRef.current = false;
+        return;
+      }
+      const zoom = map.getZoom();
+      const center = map.getCenter();
+      const bounds = map.getBounds();
+      if (zoom === undefined || !center || !bounds) return;
+
+      const ne = bounds.getNorthEast();
+      const sw = bounds.getSouthWest();
+
+      if (timer) window.clearTimeout(timer);
+      timer = window.setTimeout(() => {
+        onViewportIdleRef.current({
+          zoom,
+          center: { lat: center.lat(), lng: center.lng() },
+          bounds: {
+            north: ne.lat(),
+            south: sw.lat(),
+            east: ne.lng(),
+            west: sw.lng(),
+          },
+        });
+      }, 420);
+    });
+
+    return () => {
+      if (timer) window.clearTimeout(timer);
+      google.maps.event.removeListener(listener);
+    };
+  }, [map]);
 
   // Native Google Maps Circle overlays for active lightning/storm/hazard zones
   useEffect(() => {
@@ -124,17 +232,20 @@ const MapCameraAndHazardOverlays: React.FC<{
     const circles: google.maps.Circle[] = [];
 
     for (const r of readings) {
-      if (r.highestSeverity === 'none' && r.lightningRisk === 'Low') continue;
+      const snap = getReadingAtFrame(r, frameIndex);
+      const isLightning = snap.lightningRisk !== 'Low';
+      const isHeavyPrecip = snap.precipitation >= 3 || snap.rainProb >= 75;
+      if (r.highestSeverity === 'none' && !isLightning && !isHeavyPrecip) continue;
 
       let fillColor = '#0284C7';
-      let radiusMeters = 95000;
+      let radiusMeters = 90000;
 
-      if (r.lightningRisk === 'High' || r.highestSeverity === 'severe') {
+      if (snap.lightningRisk === 'High' || r.highestSeverity === 'severe') {
         fillColor = '#DC2626';
-        radiusMeters = 135000;
-      } else if (r.lightningRisk === 'Elevated' || r.highestSeverity === 'moderate') {
+        radiusMeters = 130000;
+      } else if (snap.lightningRisk === 'Elevated' || r.highestSeverity === 'moderate') {
         fillColor = '#D97706';
-        radiusMeters = 115000;
+        radiusMeters = 110000;
       }
 
       const circle = new google.maps.Circle({
@@ -154,7 +265,7 @@ const MapCameraAndHazardOverlays: React.FC<{
     return () => {
       for (const c of circles) c.setMap(null);
     };
-  }, [map, readings, showHazards]);
+  }, [map, readings, frameIndex, showHazards]);
 
   // Official alert polygons returned by Google Weather API / NWS
   useEffect(() => {
@@ -191,6 +302,7 @@ const MapCameraAndHazardOverlays: React.FC<{
 
 interface StationMarkerProps {
   reading: StationWeatherReading;
+  frameIndex: number;
   unit: TemperatureUnit;
   overlayMode: WeatherOverlayMode;
   isSelected: boolean;
@@ -202,6 +314,7 @@ interface StationMarkerProps {
 
 const StationMarkerItem: React.FC<StationMarkerProps> = ({
   reading,
+  frameIndex,
   unit,
   overlayMode,
   isSelected,
@@ -219,9 +332,10 @@ const StationMarkerItem: React.FC<StationMarkerProps> = ({
     []
   );
 
-  const info = interpretWeatherCode(reading.weatherCode, reading.isDay);
-  const tempColors = getTempBadgeColors(reading.temperature);
-  const windInfo = formatWindSpeed(reading.windSpeed, unit);
+  const snap = getReadingAtFrame(reading, frameIndex);
+  const info = interpretWeatherCode(snap.weatherCode, snap.isDay);
+  const tempColors = getTempBadgeColors(snap.temperature);
+  const windInfo = formatWindSpeed(snap.windSpeed, unit);
   const isTarget = Boolean(reading.isSearchedTarget);
 
   const badgeTone = (() => {
@@ -231,16 +345,16 @@ const StationMarkerItem: React.FC<StationMarkerProps> = ({
     if (overlayMode === 'thermal') {
       return tempColors;
     }
-    if (reading.highestSeverity === 'severe') {
+    if (snap.lightningRisk === 'High' || reading.highestSeverity === 'severe') {
       return { bg: '#FEF2F2', text: '#991B1B', border: '#EF4444' };
     }
-    if (reading.highestSeverity === 'moderate') {
+    if (snap.lightningRisk === 'Elevated' || reading.highestSeverity === 'moderate') {
       return { bg: '#FFFBEB', text: '#92400E', border: '#F59E0B' };
     }
-    if (overlayMode === 'precipitation' && reading.rainProbNext12h >= 40) {
+    if (overlayMode === 'precipitation' && snap.rainProb >= 40) {
       return { bg: '#F0F9FF', text: '#075985', border: '#0284C7' };
     }
-    if (overlayMode === 'wind' && reading.windSpeed >= 30) {
+    if (overlayMode === 'wind' && snap.windSpeed >= 30) {
       return { bg: '#ECFDF5', text: '#065F46', border: '#10B981' };
     }
     return { bg: '#FFFFFF', text: '#0F172A', border: '#CBD5E1' };
@@ -248,12 +362,14 @@ const StationMarkerItem: React.FC<StationMarkerProps> = ({
 
   const metricLabel = (() => {
     if (overlayMode === 'precipitation') {
-      return `${Math.round(reading.rainProbNext12h)}%`;
+      return snap.precipitation >= 0.2
+        ? `${Math.round(snap.rainProb)}% · ${snap.precipitation.toFixed(1)}mm`
+        : `${Math.round(snap.rainProb)}%`;
     }
     if (overlayMode === 'wind') {
-      return `${windInfo.value} ${formatCardinalDirection(reading.windDirection)}`;
+      return `${windInfo.value} ${formatCardinalDirection(snap.windDirection)}`;
     }
-    return formatTemp(reading.temperature, unit);
+    return formatTemp(snap.temperature, unit);
   })();
 
   return (
@@ -281,7 +397,7 @@ const StationMarkerItem: React.FC<StationMarkerProps> = ({
             {isTarget ? reading.station.name : reading.station.stateCode}
           </span>
           <span className="text-xs font-mono font-bold tabular-nums">{metricLabel}</span>
-          {reading.lightningRisk !== 'Low' && (
+          {snap.lightningRisk !== 'Low' && (
             <CloudLightning
               size={12}
               className={isTarget ? 'text-amber-300 shrink-0' : 'text-amber-600 shrink-0'}
@@ -294,7 +410,7 @@ const StationMarkerItem: React.FC<StationMarkerProps> = ({
         <InfoWindow
           anchor={markerInstance}
           onCloseClick={onCloseInfoWindow}
-          maxWidth={280}
+          maxWidth={285}
         >
           <div className="p-1 text-slate-900 font-sans">
             <div className="flex items-center justify-between gap-3">
@@ -302,30 +418,35 @@ const StationMarkerItem: React.FC<StationMarkerProps> = ({
                 <div className="text-sm font-bold text-slate-900">
                   {reading.station.name}, {reading.station.stateCode}
                 </div>
-                <div className="text-xs text-slate-500">{info.label}</div>
+                <div className="text-xs text-slate-500">
+                  {info.label}
+                  {frameIndex > 0 && snap.time ? ` · +${frameIndex}h (${formatHourLabel(snap.time)})` : ''}
+                </div>
               </div>
               <div className="text-xl font-mono font-bold text-slate-900">
-                {formatTemp(reading.temperature, unit, true)}
+                {formatTemp(snap.temperature, unit, true)}
               </div>
             </div>
 
             <div className="grid grid-cols-3 gap-2 mt-2.5 pt-2 border-t border-slate-200 text-xs">
               <div>
-                <span className="text-slate-500 block">12h Rain</span>
+                <span className="text-slate-500 block">
+                  {frameIndex === 0 ? '12h Rain' : `+${frameIndex}h Rain`}
+                </span>
                 <span className="font-mono font-semibold text-slate-900">
-                  {Math.round(reading.rainProbNext12h)}%
+                  {Math.round(snap.rainProb)}%
                 </span>
               </div>
               <div>
                 <span className="text-slate-500 block">Wind</span>
                 <span className="font-mono font-semibold text-slate-900">
-                  {windInfo.value} {formatCardinalDirection(reading.windDirection)}
+                  {windInfo.value} {formatCardinalDirection(snap.windDirection)}
                 </span>
               </div>
               <div>
                 <span className="text-slate-500 block">Lightning</span>
                 <span className="font-mono font-semibold text-slate-900">
-                  {reading.lightningRisk}
+                  {snap.lightningRisk}
                 </span>
               </div>
             </div>
@@ -391,6 +512,16 @@ export const RegionalWeatherMap: React.FC<RegionalWeatherMapProps> = ({
   const [overlayVisible, setOverlayVisible] = useState<boolean>(true);
   const [showHazards, setShowHazards] = useState<boolean>(true);
 
+  // 6-hour timelapse state (0 = Now, 1..6 = +1h..+6h)
+  const [frameIndex, setFrameIndex] = useState<number>(0);
+  const [isPlaying, setIsPlaying] = useState<boolean>(false);
+
+  // Zoom-adaptive weather model info
+  const [currentZoom, setCurrentZoom] = useState<number>(6);
+  const [activeModel, setActiveModel] = useState<WeatherModelInfo>(() =>
+    selectRegionalWeatherModel(activeLocation.latitude, activeLocation.longitude, 6)
+  );
+
   const [readings, setReadings] = useState<StationWeatherReading[]>([]);
   const [loading, setLoading] = useState<boolean>(true);
   const [error, setError] = useState<string | null>(null);
@@ -413,10 +544,12 @@ export const RegionalWeatherMap: React.FC<RegionalWeatherMapProps> = ({
   });
 
   const abortRef = useRef<AbortController | null>(null);
+  const lastViewportKeyRef = useRef<string>('');
 
   const loadStations = useCallback(
     async (
       stations: RegionalStation[],
+      model: WeatherModelInfo,
       targetStationId?: string,
       selectStationId?: string
     ) => {
@@ -427,21 +560,27 @@ export const RegionalWeatherMap: React.FC<RegionalWeatherMapProps> = ({
       setLoading(true);
       setError(null);
       setInfoWindowStationId(null);
+      setActiveModel(model);
 
       try {
-        const data = await fetchRegionWeather(stations, targetStationId, controller.signal);
+        const data = await fetchRegionWeather(stations, {
+          targetId: targetStationId,
+          modelId: model.id,
+          signal: controller.signal,
+        });
         setReadings(data);
 
         if (selectStationId) {
           setSelectedStationId(selectStationId);
         } else {
-          const sorted = [...data].sort((a, b) => {
-            const rank = { severe: 3, moderate: 2, advisory: 1, none: 0 };
-            return rank[b.highestSeverity] - rank[a.highestSeverity];
+          setSelectedStationId((prev) => {
+            if (prev && data.some((d) => d.station.id === prev)) return prev;
+            const sorted = [...data].sort((a, b) => {
+              const rank = { severe: 3, moderate: 2, advisory: 1, none: 0 };
+              return rank[b.highestSeverity] - rank[a.highestSeverity];
+            });
+            return sorted[0]?.station.id ?? null;
           });
-          if (sorted[0]) {
-            setSelectedStationId(sorted[0].station.id);
-          }
         }
       } catch (err) {
         if ((err as Error).name !== 'AbortError') {
@@ -458,40 +597,117 @@ export const RegionalWeatherMap: React.FC<RegionalWeatherMapProps> = ({
   useEffect(() => {
     const nearestId = findNearestRegionId(activeLocation.latitude, activeLocation.longitude);
     setRegionId(nearestId);
+    setFrameIndex(0);
+    setIsPlaying(false);
+
+    const zoomLevel = 6;
+    setCurrentZoom(zoomLevel);
+    const model = selectRegionalWeatherModel(
+      activeLocation.latitude,
+      activeLocation.longitude,
+      zoomLevel
+    );
 
     const surrounding = buildSurroundingStations(activeLocation);
     const targetId = surrounding[0].id;
     const presetStations = getRegionPreset(nearestId).stations.filter((ps) => {
       const dLat = Math.abs(ps.latitude - activeLocation.latitude);
       const dLng = Math.abs(ps.longitude - activeLocation.longitude);
-      // Exclude preset stations that sit directly on top of the searched point or its ring
       return dLat > 0.6 || dLng > 0.6;
     });
 
     const combined = [...surrounding, ...presetStations];
+    lastViewportKeyRef.current = `${zoomLevel}:${activeLocation.latitude.toFixed(1)},${activeLocation.longitude.toFixed(1)}`;
 
     setCameraTarget((prev) => ({
       center: { lat: activeLocation.latitude, lng: activeLocation.longitude },
-      zoom: 6,
+      zoom: zoomLevel,
       nonce: prev.nonce + 1,
     }));
 
-    loadStations(combined, targetId, targetId);
+    loadStations(combined, model, targetId, targetId);
 
     return () => {
       if (abortRef.current) abortRef.current.abort();
     };
   }, [activeLocation, locationUpdateSeq, loadStations]);
 
+  // 6-hour timelapse playback interval
+  useEffect(() => {
+    if (!isPlaying) return;
+    const timer = window.setInterval(() => {
+      setFrameIndex((prev) => (prev + 1) % 7);
+    }, 950);
+    return () => window.clearInterval(timer);
+  }, [isPlaying]);
+
+  // Zoom-adaptive viewport model & grid sampling when user zooms or pans the map
+  const handleViewportIdle = useCallback(
+    (snapshot: ViewportSnapshot) => {
+      setCurrentZoom(snapshot.zoom);
+      const model = selectRegionalWeatherModel(
+        snapshot.center.lat,
+        snapshot.center.lng,
+        snapshot.zoom
+      );
+
+      // Avoid refetching if zoom tier and rounded viewport center haven't meaningfully shifted
+      const roundedZoom = Math.round(snapshot.zoom);
+      const vpKey = `${roundedZoom}:${model.id}:${snapshot.center.lat.toFixed(1)},${snapshot.center.lng.toFixed(1)}`;
+      if (vpKey === lastViewportKeyRef.current) return;
+      lastViewportKeyRef.current = vpKey;
+
+      const nearestId = findNearestRegionId(snapshot.center.lat, snapshot.center.lng);
+      setRegionId(nearestId);
+
+      // Build viewport grid when zoomed in (zoom >= 5), otherwise use broad preset stations
+      const targetStation: RegionalStation = {
+        id: `target-${activeLocation.id}`,
+        name: activeLocation.name,
+        stateCode:
+          (activeLocation.admin1 || activeLocation.country || activeLocation.name)
+            .replace(/[^A-Za-z]/g, '')
+            .slice(0, 3)
+            .toUpperCase() || 'LOC',
+        country: activeLocation.country,
+        latitude: activeLocation.latitude,
+        longitude: activeLocation.longitude,
+      };
+
+      const vpGrid =
+        snapshot.zoom >= 5 ? buildViewportGridStations(snapshot.bounds) : [];
+
+      const presetStations = getRegionPreset(nearestId).stations.filter((ps) => {
+        const dLat = Math.abs(ps.latitude - activeLocation.latitude);
+        const dLng = Math.abs(ps.longitude - activeLocation.longitude);
+        return dLat > 0.35 || dLng > 0.35;
+      });
+
+      const merged = [targetStation, ...presetStations, ...vpGrid];
+      loadStations(merged, model, targetStation.id);
+    },
+    [activeLocation, loadStations]
+  );
+
   const handleSelectRegionPreset = (id: RegionId) => {
     setRegionId(id);
+    setFrameIndex(0);
+    setIsPlaying(false);
     const preset = getRegionPreset(id);
+    setCurrentZoom(preset.zoom);
+    const model = selectRegionalWeatherModel(
+      preset.center.lat,
+      preset.center.lng,
+      preset.zoom
+    );
+    lastViewportKeyRef.current = `${preset.zoom}:${model.id}:${preset.center.lat.toFixed(1)},${preset.center.lng.toFixed(1)}`;
+
     setCameraTarget((prev) => ({
       center: preset.center,
       zoom: preset.zoom,
       nonce: prev.nonce + 1,
     }));
-    loadStations(preset.stations);
+    loadStations(preset.stations, model);
   };
 
   const handleSwapOverlay = () => {
@@ -534,21 +750,29 @@ export const RegionalWeatherMap: React.FC<RegionalWeatherMapProps> = ({
   }, [selectedReading]);
 
   const visibleListStations = useMemo(() => {
-    // Keep searched city + named regional cities first (hide internal sector ring nodes unless needed)
-    const named = readings.filter((r) => !r.station.id.startsWith('grid-'));
+    const named = readings.filter(
+      (r) => !r.station.id.startsWith('grid-') && !r.station.id.startsWith('vp-grid-')
+    );
     return named.length > 0 ? named : readings;
   }, [readings]);
 
   const activeHazardStations = useMemo(() => {
     const rank = { severe: 3, moderate: 2, advisory: 1, none: 0 };
     return visibleListStations
-      .filter((r) => r.hazards.length > 0 || r.lightningRisk !== 'Low' || r.rainProbNext12h >= 40)
+      .filter((r) => {
+        const snap = getReadingAtFrame(r, frameIndex);
+        return (
+          r.hazards.length > 0 ||
+          snap.lightningRisk !== 'Low' ||
+          snap.rainProb >= 40
+        );
+      })
       .sort((a, b) => {
         const diff = rank[b.highestSeverity] - rank[a.highestSeverity];
         if (diff !== 0) return diff;
-        return b.rainProbNext12h - a.rainProbNext12h;
+        return getReadingAtFrame(b, frameIndex).rainProb - getReadingAtFrame(a, frameIndex).rainProb;
       });
-  }, [visibleListStations]);
+  }, [visibleListStations, frameIndex]);
 
   const handleFocusStation = (r: StationWeatherReading, openInfo = false) => {
     setSelectedStationId(r.station.id);
@@ -568,23 +792,38 @@ export const RegionalWeatherMap: React.FC<RegionalWeatherMapProps> = ({
 
   const tempStats = useMemo(() => {
     if (visibleListStations.length === 0) return null;
-    const min = Math.min(...visibleListStations.map((r) => convertTempNumber(r.temperature, unit)));
-    const max = Math.max(...visibleListStations.map((r) => convertTempNumber(r.temperature, unit)));
-    const lightningCount = visibleListStations.filter((r) => r.lightningRisk !== 'Low').length;
-    const rainCount = visibleListStations.filter((r) => r.rainProbNext12h >= 45).length;
+    const snaps = visibleListStations.map((r) => getReadingAtFrame(r, frameIndex));
+    const min = Math.min(...snaps.map((s) => convertTempNumber(s.temperature, unit)));
+    const max = Math.max(...snaps.map((s) => convertTempNumber(s.temperature, unit)));
+    const lightningCount = snaps.filter((s) => s.lightningRisk !== 'Low').length;
+    const rainCount = snaps.filter((s) => s.rainProb >= 45).length;
     return {
       min: Math.round(min),
       max: Math.round(max),
       lightningCount,
       rainCount,
     };
-  }, [visibleListStations, unit]);
+  }, [visibleListStations, unit, frameIndex]);
+
+  const timelapseFrames = useMemo(() => {
+    const sample = selectedReading?.hourlyFrames ?? readings[0]?.hourlyFrames ?? [];
+    return Array.from({ length: 7 }, (_, idx) => {
+      const f = sample[idx];
+      return {
+        index: idx,
+        offsetLabel: idx === 0 ? 'Now' : `+${idx}h`,
+        clockLabel: f?.time ? formatHourLabel(f.time) : '',
+      };
+    });
+  }, [selectedReading, readings]);
 
   const nextOverlayLabel = (() => {
     const idx = OVERLAY_ORDER.indexOf(overlayMode);
     const next = OVERLAY_ORDER[(idx + 1) % OVERLAY_ORDER.length];
     return overlayOptions.find((o) => o.id === next)?.label ?? 'Next';
   })();
+
+  const selectedSnap = selectedReading ? getReadingAtFrame(selectedReading, frameIndex) : null;
 
   return (
     <section aria-label="Regional geographical weather and hazard map" className="space-y-4">
@@ -642,7 +881,6 @@ export const RegionalWeatherMap: React.FC<RegionalWeatherMapProps> = ({
               })}
             </div>
 
-            {/* Dedicated Swap Overlay Button */}
             <button
               type="button"
               onClick={handleSwapOverlay}
@@ -686,6 +924,7 @@ export const RegionalWeatherMap: React.FC<RegionalWeatherMapProps> = ({
               onClick={() =>
                 loadStations(
                   readings.map((r) => r.station),
+                  activeModel,
                   readings.find((r) => r.isSearchedTarget)?.station.id,
                   selectedStationId ?? undefined
                 )
@@ -700,23 +939,29 @@ export const RegionalWeatherMap: React.FC<RegionalWeatherMapProps> = ({
         </div>
       </div>
 
-      {/* Summary Telemetry Strip */}
+      {/* Summary Telemetry Strip (Synchronized with Timelapse Hour) */}
       {tempStats && (
         <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
           <div className="bg-white dark:bg-[#111826] border border-slate-200 dark:border-slate-800 rounded-xl px-4 py-3">
-            <span className="text-xs text-slate-500 dark:text-slate-400 block">Regional Spread</span>
+            <span className="text-xs text-slate-500 dark:text-slate-400 block">
+              Regional Spread ({frameIndex === 0 ? 'Now' : `+${frameIndex}h`})
+            </span>
             <span className="text-base font-mono font-semibold text-slate-900 dark:text-white mt-0.5 block">
               {tempStats.min}° to {tempStats.max}°{unit === 'fahrenheit' ? 'F' : 'C'}
             </span>
           </div>
           <div className="bg-white dark:bg-[#111826] border border-slate-200 dark:border-slate-800 rounded-xl px-4 py-3">
-            <span className="text-xs text-slate-500 dark:text-slate-400 block">Rain Stations (12h)</span>
+            <span className="text-xs text-slate-500 dark:text-slate-400 block">
+              Rain Stations ({frameIndex === 0 ? 'Now' : `+${frameIndex}h`})
+            </span>
             <span className="text-base font-mono font-semibold text-sky-700 dark:text-sky-400 mt-0.5 block">
               {tempStats.rainCount} of {visibleListStations.length}
             </span>
           </div>
           <div className="bg-white dark:bg-[#111826] border border-slate-200 dark:border-slate-800 rounded-xl px-4 py-3">
-            <span className="text-xs text-slate-500 dark:text-slate-400 block">Lightning Potential</span>
+            <span className="text-xs text-slate-500 dark:text-slate-400 block">
+              Lightning Potential
+            </span>
             <span
               className={`text-base font-mono font-semibold mt-0.5 block ${
                 tempStats.lightningCount > 0
@@ -728,15 +973,11 @@ export const RegionalWeatherMap: React.FC<RegionalWeatherMapProps> = ({
             </span>
           </div>
           <div className="bg-white dark:bg-[#111826] border border-slate-200 dark:border-slate-800 rounded-xl px-4 py-3">
-            <span className="text-xs text-slate-500 dark:text-slate-400 block">Active Hazard Zones</span>
-            <span
-              className={`text-base font-mono font-semibold mt-0.5 block ${
-                activeHazardStations.some((s) => s.highestSeverity === 'severe')
-                  ? 'text-rose-700 dark:text-rose-400'
-                  : 'text-slate-900 dark:text-white'
-              }`}
-            >
-              {activeHazardStations.length} monitored
+            <span className="text-xs text-slate-500 dark:text-slate-400 block">
+              Active Forecast Model
+            </span>
+            <span className="text-sm font-mono font-semibold text-slate-900 dark:text-white mt-0.5 block truncate">
+              {activeModel.label}
             </span>
           </div>
         </div>
@@ -757,9 +998,9 @@ export const RegionalWeatherMap: React.FC<RegionalWeatherMapProps> = ({
 
       {/* Map Viewport + Hazard & Station Inspector */}
       <div className="grid grid-cols-1 lg:grid-cols-[1.55fr_1fr] items-stretch gap-6">
-        {/* Google Map Canvas */}
+        {/* Google Map Canvas + 6h Timelapse Scrubber */}
         <div className="bg-white dark:bg-[#111826] border border-slate-200 dark:border-slate-800 rounded-xl overflow-hidden flex flex-col">
-          <div className="relative h-[500px] lg:h-[620px] w-full bg-slate-100 dark:bg-slate-900">
+          <div className="relative h-[480px] lg:h-[580px] w-full bg-slate-100 dark:bg-slate-900">
             {MAPS_API_KEY ? (
               <APIProvider apiKey={MAPS_API_KEY} libraries={['marker']} language="en" region="US">
                 <MapStatusNotice />
@@ -779,19 +1020,23 @@ export const RegionalWeatherMap: React.FC<RegionalWeatherMapProps> = ({
                     readings={readings}
                     mode={overlayMode}
                     visible={overlayVisible}
+                    frameIndex={frameIndex}
                   />
                   <MapCameraAndHazardOverlays
                     targetCenter={cameraTarget.center}
                     targetZoom={cameraTarget.zoom}
                     cameraNonce={cameraTarget.nonce}
                     readings={visibleListStations}
+                    frameIndex={frameIndex}
                     showHazards={showHazards}
                     alerts={officialAlerts}
+                    onViewportIdle={handleViewportIdle}
                   />
                   {visibleListStations.map((reading) => (
                     <StationMarkerItem
                       key={reading.station.id}
                       reading={reading}
+                      frameIndex={frameIndex}
                       unit={unit}
                       overlayMode={overlayMode}
                       isSelected={selectedReading?.station.id === reading.station.id}
@@ -819,7 +1064,90 @@ export const RegionalWeatherMap: React.FC<RegionalWeatherMapProps> = ({
             )}
           </div>
 
-          {/* Dynamic Overlay Scale Legend Bar */}
+          {/* 6-Hour Timelapse Controller */}
+          <div className="px-4 py-3.5 border-t border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-900/50 space-y-2.5">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => setIsPlaying((p) => !p)}
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2 min-h-[38px] text-xs font-semibold text-white bg-blue-600 hover:bg-blue-700 rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                >
+                  {isPlaying ? <Pause size={13} /> : <Play size={13} />}
+                  <span>{isPlaying ? 'Pause' : 'Play 6h Timelapse'}</span>
+                </button>
+
+                {frameIndex > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setIsPlaying(false);
+                      setFrameIndex(0);
+                    }}
+                    aria-label="Reset timelapse to Now"
+                    className="inline-flex items-center gap-1 px-2.5 py-2 min-h-[38px] text-xs font-medium text-slate-600 dark:text-slate-300 bg-white dark:bg-[#111826] border border-slate-200 dark:border-slate-800 rounded-lg hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+                  >
+                    <RotateCcw size={12} />
+                    <span>Now</span>
+                  </button>
+                )}
+              </div>
+
+              <div className="text-xs font-mono text-slate-600 dark:text-slate-300">
+                <span>
+                  {overlayMode === 'precipitation'
+                    ? 'Precipitation'
+                    : overlayMode === 'thermal'
+                      ? 'Thermal'
+                      : 'Wind'}
+                </span>
+                <span aria-hidden="true"> · </span>
+                <span className="font-semibold text-slate-900 dark:text-white">
+                  {timelapseFrames[frameIndex]?.offsetLabel}
+                  {timelapseFrames[frameIndex]?.clockLabel
+                    ? ` (${timelapseFrames[frameIndex].clockLabel})`
+                    : ''}
+                </span>
+              </div>
+            </div>
+
+            {/* 7-Step Hour Selector Bar */}
+            <div
+              role="group"
+              aria-label="6-hour forecast timelapse steps"
+              className="grid grid-cols-7 gap-1"
+            >
+              {timelapseFrames.map((f) => {
+                const active = f.index === frameIndex;
+                return (
+                  <button
+                    key={f.index}
+                    type="button"
+                    onClick={() => {
+                      setIsPlaying(false);
+                      setFrameIndex(f.index);
+                    }}
+                    className={`py-1.5 px-1 rounded-md text-center transition-colors cursor-pointer ${
+                      active
+                        ? 'bg-slate-900 text-white dark:bg-white dark:text-slate-900'
+                        : 'bg-white dark:bg-[#111826] border border-slate-200 dark:border-slate-800 text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
+                    }`}
+                  >
+                    <span className="text-[11px] font-mono font-semibold block">
+                      {f.offsetLabel}
+                    </span>
+                    {f.clockLabel && (
+                      <span className="text-[10px] font-mono opacity-75 hidden sm:block">
+                        {f.clockLabel}
+                      </span>
+                    )}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
+          {/* Dynamic Overlay Scale Legend & Zoom Model Telemetry */}
           <div className="px-4 py-3 border-t border-slate-200 dark:border-slate-800 flex flex-wrap items-center justify-between gap-3 text-xs text-slate-600 dark:text-slate-400">
             {overlayMode === 'precipitation' && (
               <div className="flex flex-wrap items-center gap-3">
@@ -829,7 +1157,7 @@ export const RegionalWeatherMap: React.FC<RegionalWeatherMapProps> = ({
                 <div className="flex items-center gap-2 font-mono text-[11px]">
                   <span>Dry</span>
                   <div className="w-28 h-2 rounded-full bg-gradient-to-r from-sky-300/40 via-blue-600 to-violet-600" />
-                  <span>Heavy Storm (mm)</span>
+                  <span>Heavy Storm (mm/h)</span>
                 </div>
               </div>
             )}
@@ -855,77 +1183,82 @@ export const RegionalWeatherMap: React.FC<RegionalWeatherMapProps> = ({
                 <div className="flex items-center gap-2 font-mono text-[11px]">
                   <span>Calm</span>
                   <div className="w-28 h-2 rounded-full bg-gradient-to-r from-teal-400 via-amber-500 to-red-600" />
-                  <span>Gale ({unit === 'fahrenheit' ? '37+ mph' : '60+ km/h'}) · Arrows show flow</span>
+                  <span>Gale ({unit === 'fahrenheit' ? '37+ mph' : '60+ km/h'})</span>
                 </div>
               </div>
             )}
 
-            <span className="font-mono text-[11px] text-slate-400 dark:text-slate-500">
-              Centered on {activeLocation.name}
+            <span className="font-mono text-[11px] text-slate-500 dark:text-slate-400">
+              {activeModel.label} · {activeModel.resolution} · Zoom {Math.round(currentZoom)} ·{' '}
+              {readings.length} pts
             </span>
           </div>
         </div>
 
         {/* Right Panel: Selected Station Telemetry + Regional Hazards List */}
         <div className="flex flex-col gap-5">
-          {selectedReading && (
+          {selectedReading && selectedSnap && (
             <div className="bg-white dark:bg-[#111826] border border-slate-200 dark:border-slate-800 rounded-xl p-5">
               <div className="flex items-start justify-between gap-3">
                 <div>
                   <span className="text-xs font-mono text-slate-500 dark:text-slate-400">
                     {selectedReading.station.stateCode} · {selectedReading.station.country}
+                    {frameIndex > 0 ? ` · +${frameIndex}h forecast` : ''}
                   </span>
                   <h3 className="text-xl font-display font-bold text-slate-900 dark:text-white mt-0.5">
                     {selectedReading.station.name}
                   </h3>
                   <span className="text-xs text-slate-600 dark:text-slate-300">
-                    {interpretWeatherCode(selectedReading.weatherCode, selectedReading.isDay).label}
+                    {interpretWeatherCode(selectedSnap.weatherCode, selectedSnap.isDay).label}
                   </span>
                 </div>
 
                 <div className="flex items-center gap-3">
                   <WeatherGlyph
                     kind={
-                      interpretWeatherCode(selectedReading.weatherCode, selectedReading.isDay)
-                        .glyph
+                      interpretWeatherCode(selectedSnap.weatherCode, selectedSnap.isDay).glyph
                     }
                     size={36}
                   />
                   <span className="text-3xl font-mono font-bold text-slate-900 dark:text-white">
-                    {formatTemp(selectedReading.temperature, unit)}
+                    {formatTemp(selectedSnap.temperature, unit)}
                   </span>
                 </div>
               </div>
 
               <div className="grid grid-cols-3 gap-3 mt-4 pt-4 border-t border-slate-200 dark:border-slate-800 text-xs">
                 <div>
-                  <span className="text-slate-500 dark:text-slate-400 block">12h Rain</span>
+                  <span className="text-slate-500 dark:text-slate-400 block">
+                    {frameIndex === 0 ? '12h Rain' : `+${frameIndex}h Rain`}
+                  </span>
                   <span className="font-mono font-semibold text-slate-900 dark:text-slate-100 mt-0.5 block">
-                    {Math.round(selectedReading.rainProbNext12h)}% ·{' '}
-                    {selectedReading.rainSumNext12h.toFixed(1)}mm
+                    {Math.round(selectedSnap.rainProb)}% ·{' '}
+                    {frameIndex === 0
+                      ? `${selectedReading.rainSumNext12h.toFixed(1)}mm`
+                      : `${selectedSnap.precipitation.toFixed(1)}mm/h`}
                   </span>
                 </div>
                 <div>
                   <span className="text-slate-500 dark:text-slate-400 block">Lightning Risk</span>
                   <span
                     className={`font-mono font-semibold mt-0.5 block ${
-                      selectedReading.lightningRisk === 'High'
+                      selectedSnap.lightningRisk === 'High'
                         ? 'text-rose-600 dark:text-rose-400'
-                        : selectedReading.lightningRisk === 'Elevated'
+                        : selectedSnap.lightningRisk === 'Elevated'
                           ? 'text-amber-600 dark:text-amber-400'
                           : 'text-slate-900 dark:text-slate-100'
                     }`}
                   >
-                    {selectedReading.lightningRisk} ({Math.round(selectedReading.cape)} J/kg)
+                    {selectedSnap.lightningRisk} ({Math.round(selectedSnap.cape)} J/kg)
                   </span>
                 </div>
                 <div>
                   <span className="text-slate-500 dark:text-slate-400 block">Wind &amp; Gusts</span>
                   <span className="font-mono font-semibold text-slate-900 dark:text-slate-100 mt-0.5 block">
-                    {formatWindSpeed(selectedReading.windSpeed, unit).value} /{' '}
-                    {formatWindSpeed(selectedReading.windGusts, unit).value}{' '}
-                    {formatWindSpeed(selectedReading.windGusts, unit).unitLabel}{' '}
-                    {formatCardinalDirection(selectedReading.windDirection)}
+                    {formatWindSpeed(selectedSnap.windSpeed, unit).value} /{' '}
+                    {formatWindSpeed(selectedSnap.windGusts, unit).value}{' '}
+                    {formatWindSpeed(selectedSnap.windGusts, unit).unitLabel}{' '}
+                    {formatCardinalDirection(selectedSnap.windDirection)}
                   </span>
                 </div>
               </div>
@@ -1027,6 +1360,7 @@ export const RegionalWeatherMap: React.FC<RegionalWeatherMapProps> = ({
             <div className="divide-y divide-slate-100 dark:divide-slate-800 overflow-y-auto max-h-[300px] pr-1">
               {visibleListStations.map((r) => {
                 const active = selectedReading?.station.id === r.station.id;
+                const snap = getReadingAtFrame(r, frameIndex);
                 const primary = r.hazards[0];
                 return (
                   <button
@@ -1051,23 +1385,23 @@ export const RegionalWeatherMap: React.FC<RegionalWeatherMapProps> = ({
                       <div className="text-[11px] text-slate-500 dark:text-slate-400 ml-11 truncate">
                         {primary
                           ? primary.label
-                          : r.rainProbNext12h >= 30
-                            ? `${Math.round(r.rainProbNext12h)}% rain chance`
-                            : interpretWeatherCode(r.weatherCode, r.isDay).shortLabel}
+                          : snap.rainProb >= 30
+                            ? `${Math.round(snap.rainProb)}% rain chance`
+                            : interpretWeatherCode(snap.weatherCode, snap.isDay).shortLabel}
                       </div>
                     </div>
 
                     <div className="flex items-center gap-2.5 shrink-0">
-                      {r.lightningRisk !== 'Low' && (
+                      {snap.lightningRisk !== 'Low' && (
                         <CloudLightning size={14} className="text-amber-600 dark:text-amber-400" />
                       )}
-                      {r.rainProbNext12h >= 45 && (
+                      {snap.rainProb >= 45 && (
                         <span className="text-[11px] font-mono text-sky-600 dark:text-sky-400">
-                          {Math.round(r.rainProbNext12h)}%
+                          {Math.round(snap.rainProb)}%
                         </span>
                       )}
                       <span className="text-sm font-mono font-semibold text-slate-900 dark:text-slate-100 w-10 text-right">
-                        {formatTemp(r.temperature, unit)}
+                        {formatTemp(snap.temperature, unit)}
                       </span>
                     </div>
                   </button>

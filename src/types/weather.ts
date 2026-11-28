@@ -125,6 +125,26 @@ export interface WeatherHazard {
 
 export type WeatherOverlayMode = 'precipitation' | 'thermal' | 'wind';
 
+export interface WeatherModelInfo {
+  id: string;
+  label: string;
+  resolution: string;
+}
+
+export interface StationHourlyFrame {
+  time: string;
+  temperature: number;
+  apparentTemperature: number;
+  weatherCode: number;
+  isDay: boolean;
+  precipitation: number;
+  rainProb: number;
+  windSpeed: number;
+  windDirection: number;
+  windGusts: number;
+  cape: number;
+}
+
 export interface StationWeatherReading {
   station: RegionalStation;
   temperature: number;
@@ -143,6 +163,7 @@ export interface StationWeatherReading {
   hazards: WeatherHazard[];
   highestSeverity: HazardSeverity;
   isSearchedTarget?: boolean;
+  hourlyFrames: StationHourlyFrame[];
 }
 
 export interface OfficialWeatherAlert {

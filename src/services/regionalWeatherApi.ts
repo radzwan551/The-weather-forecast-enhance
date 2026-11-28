@@ -5,8 +5,10 @@ import {
   RegionPreset,
   RegionalStation,
   SavedLocation,
+  StationHourlyFrame,
   StationWeatherReading,
   WeatherHazard,
+  WeatherModelInfo,
 } from '../types/weather';
 
 const FORECAST_BASE = 'https://api.open-meteo.com/v1/forecast';
@@ -135,6 +137,67 @@ export function findNearestRegionId(lat: number, lng: number): RegionId {
   return bestId;
 }
 
+/**
+ * Selects an optimal regional NWP forecast model based on map zoom level and geography.
+ * Uses seamless regional model chains (e.g., NOAA HRRR/GFS, DWD ICON-D2/EU, JMA MSM, CMC HRDPS)
+ * when zoomed in for finer local precipitation/wind resolution, and global blend when zoomed out.
+ */
+export function selectRegionalWeatherModel(
+  lat: number,
+  lng: number,
+  zoom: number
+): WeatherModelInfo {
+  if (zoom < 5.5) {
+    return {
+      id: 'best_match',
+      label: 'Global Multi-Model Blend',
+      resolution: 'Synoptic',
+    };
+  }
+
+  // Continental US (NOAA HRRR 3km + GFS seamless)
+  if (lat >= 23 && lat <= 50 && lng >= -128 && lng <= -65) {
+    return {
+      id: 'gfs_seamless',
+      label: 'NOAA HRRR / GFS Seamless',
+      resolution: '3 km local',
+    };
+  }
+
+  // Canada (CMC HRDPS 2.5km seamless)
+  if (lat > 43 && lat <= 70 && lng >= -140 && lng <= -52) {
+    return {
+      id: 'gem_seamless',
+      label: 'CMC HRDPS / GEM Seamless',
+      resolution: '2.5 km local',
+    };
+  }
+
+  // Europe (DWD ICON-D2 2.2km / ICON-EU 7km seamless)
+  if (lat >= 35 && lat <= 68 && lng >= -12 && lng <= 32) {
+    return {
+      id: 'icon_seamless',
+      label: 'DWD ICON-D2 / EU Seamless',
+      resolution: '2–7 km local',
+    };
+  }
+
+  // Japan (JMA MSM 5km seamless)
+  if (lat >= 24 && lat <= 46 && lng >= 122 && lng <= 150) {
+    return {
+      id: 'jma_seamless',
+      label: 'JMA MSM Seamless',
+      resolution: '5 km local',
+    };
+  }
+
+  return {
+    id: 'best_match',
+    label: 'Regional High-Res Blend',
+    resolution: 'Adaptive',
+  };
+}
+
 function clampLat(lat: number): number {
   return Math.max(-80, Math.min(80, lat));
 }
@@ -147,14 +210,14 @@ function wrapLng(lng: number): number {
 }
 
 /**
- * Generates surrounding meteorological grid nodes around a searched location
- * so Precipitation, Thermal, and Wind overlays interpolate smoothly anywhere on Earth.
+ * Generates surrounding meteorological grid nodes around a searched location.
  */
 export function buildSurroundingStations(loc: SavedLocation): RegionalStation[] {
-  const shortCode = (loc.admin1 || loc.country || loc.name)
-    .replace(/[^A-Za-z]/g, '')
-    .slice(0, 3)
-    .toUpperCase() || 'LOC';
+  const shortCode =
+    (loc.admin1 || loc.country || loc.name)
+      .replace(/[^A-Za-z]/g, '')
+      .slice(0, 3)
+      .toUpperCase() || 'LOC';
 
   const targetStation: RegionalStation = {
     id: `target-${loc.id}`,
@@ -166,14 +229,14 @@ export function buildSurroundingStations(loc: SavedLocation): RegionalStation[] 
   };
 
   const offsets = [
-    { id: 'n', label: 'North Sector', dLat: 2.4, dLng: 0 },
-    { id: 'ne', label: 'NE Sector', dLat: 1.9, dLng: 2.3 },
-    { id: 'e', label: 'East Sector', dLat: 0, dLng: 2.8 },
-    { id: 'se', label: 'SE Sector', dLat: -1.9, dLng: 2.3 },
-    { id: 's', label: 'South Sector', dLat: -2.4, dLng: 0 },
-    { id: 'sw', label: 'SW Sector', dLat: -1.9, dLng: -2.3 },
-    { id: 'w', label: 'West Sector', dLat: 0, dLng: -2.8 },
-    { id: 'nw', label: 'NW Sector', dLat: 1.9, dLng: -2.3 },
+    { id: 'n', label: 'North Sector', dLat: 2.2, dLng: 0 },
+    { id: 'ne', label: 'NE Sector', dLat: 1.7, dLng: 2.1 },
+    { id: 'e', label: 'East Sector', dLat: 0, dLng: 2.5 },
+    { id: 'se', label: 'SE Sector', dLat: -1.7, dLng: 2.1 },
+    { id: 's', label: 'South Sector', dLat: -2.2, dLng: 0 },
+    { id: 'sw', label: 'SW Sector', dLat: -1.7, dLng: -2.1 },
+    { id: 'w', label: 'West Sector', dLat: 0, dLng: -2.5 },
+    { id: 'nw', label: 'NW Sector', dLat: 1.7, dLng: -2.1 },
   ];
 
   const ringStations: RegionalStation[] = offsets.map((o) => ({
@@ -188,6 +251,49 @@ export function buildSurroundingStations(loc: SavedLocation): RegionalStation[] 
   return [targetStation, ...ringStations];
 }
 
+/**
+ * Generates a fine 3x4 spatial meteorological grid inside the visible map bounds
+ * when zoomed in so precipitation, thermal, and wind overlays adapt to local terrain.
+ */
+export function buildViewportGridStations(bounds: {
+  north: number;
+  south: number;
+  east: number;
+  west: number;
+}): RegionalStation[] {
+  const latSpan = bounds.north - bounds.south;
+  // Handle antimeridian cleanly
+  let lngSpan = bounds.east - bounds.west;
+  if (lngSpan < 0) lngSpan += 360;
+
+  if (latSpan <= 0 || lngSpan <= 0 || latSpan > 65 || lngSpan > 110) {
+    return [];
+  }
+
+  const rows = 3;
+  const cols = 4;
+  const stations: RegionalStation[] = [];
+
+  for (let r = 0; r < rows; r++) {
+    const latFrac = 0.16 + (r / (rows - 1)) * 0.68;
+    const lat = clampLat(bounds.south + latFrac * latSpan);
+    for (let c = 0; c < cols; c++) {
+      const lngFrac = 0.14 + (c / (cols - 1)) * 0.72;
+      const lng = wrapLng(bounds.west + lngFrac * lngSpan);
+      stations.push({
+        id: `vp-grid-${r}-${c}`,
+        name: `Grid (${lat.toFixed(1)}°, ${lng.toFixed(1)}°)`,
+        stateCode: `${r + 1}${String.fromCharCode(65 + c)}`,
+        country: 'Viewport Sample',
+        latitude: lat,
+        longitude: lng,
+      });
+    }
+  }
+
+  return stations;
+}
+
 const SEVERITY_RANK: Record<HazardSeverity, number> = {
   severe: 3,
   moderate: 2,
@@ -195,7 +301,7 @@ const SEVERITY_RANK: Record<HazardSeverity, number> = {
   none: 0,
 };
 
-function evaluateStationHazards(params: {
+export function evaluateStationHazards(params: {
   temperature: number;
   apparentTemperature: number;
   weatherCode: number;
@@ -233,11 +339,17 @@ function evaluateStationHazards(params: {
     lightningRisk = 'Elevated';
   }
 
-  if (params.precipitationNow >= 4 || params.rainSumNext12h >= 15 || params.weatherCode === 65 || params.weatherCode === 82) {
+  if (
+    params.precipitationNow >= 4 ||
+    params.rainSumNext12h >= 15 ||
+    params.weatherCode === 65 ||
+    params.weatherCode === 82
+  ) {
     hazards.push({
       kind: 'heavy-rain',
       label: 'Heavy Rain Risk',
-      severity: params.rainSumNext12h >= 25 || params.precipitationNow >= 7 ? 'severe' : 'moderate',
+      severity:
+        params.rainSumNext12h >= 25 || params.precipitationNow >= 7 ? 'severe' : 'moderate',
       detail: `${params.rainSumNext12h.toFixed(1)} mm rainfall forecast over next 12h.`,
     });
   } else if (params.rainProbNext12h >= 50) {
@@ -298,8 +410,11 @@ function evaluateStationHazards(params: {
 
 export async function fetchRegionWeather(
   stations: RegionalStation[],
-  targetId?: string,
-  signal?: AbortSignal
+  options?: {
+    targetId?: string;
+    modelId?: string;
+    signal?: AbortSignal;
+  }
 ): Promise<StationWeatherReading[]> {
   if (stations.length === 0) return [];
 
@@ -321,10 +436,28 @@ export async function fetchRegionWeather(
       'wind_direction_10m',
       'wind_gusts_10m',
     ].join(','),
-    hourly: ['precipitation_probability', 'precipitation', 'cape', 'visibility'].join(','),
+    hourly: [
+      'temperature_2m',
+      'apparent_temperature',
+      'weather_code',
+      'is_day',
+      'precipitation_probability',
+      'precipitation',
+      'wind_speed_10m',
+      'wind_direction_10m',
+      'wind_gusts_10m',
+      'cape',
+      'visibility',
+    ].join(','),
   });
 
-  const res = await fetch(`${FORECAST_BASE}?${params.toString()}`, { signal });
+  if (options?.modelId && options.modelId !== 'best_match') {
+    params.set('models', options.modelId);
+  }
+
+  const res = await fetch(`${FORECAST_BASE}?${params.toString()}`, {
+    signal: options?.signal,
+  });
   if (!res.ok) {
     throw new Error(`Regional weather lookup failed (${res.status})`);
   }
@@ -346,18 +479,49 @@ export async function fetchRegionWeather(
     const next12Precip: number[] = (hourly.precipitation ?? []).slice(startIdx, startIdx + 12);
     const next12Cape: number[] = (hourly.cape ?? []).slice(startIdx, startIdx + 12);
 
-    const rainProbNext12h = next12Probs.length > 0 ? Math.max(...next12Probs.map((n) => n ?? 0)) : 0;
+    const rainProbNext12h =
+      next12Probs.length > 0 ? Math.max(...next12Probs.map((n) => n ?? 0)) : 0;
     const rainSumNext12h = next12Precip.reduce((acc, v) => acc + (v ?? 0), 0);
     const maxCape = next12Cape.length > 0 ? Math.max(...next12Cape.map((n) => n ?? 0)) : 0;
     const visibility = hourly.visibility?.[startIdx] ?? 24000;
 
-    const temperature = curr.temperature_2m ?? 0;
-    const apparentTemperature = curr.apparent_temperature ?? temperature;
-    const weatherCode = curr.weather_code ?? 0;
-    const precipitationNow = curr.precipitation ?? 0;
-    const windSpeed = curr.wind_speed_10m ?? 0;
-    const windDirection = curr.wind_direction_10m ?? 0;
-    const windGusts = curr.wind_gusts_10m ?? windSpeed;
+    const temperature = curr.temperature_2m ?? hourly.temperature_2m?.[startIdx] ?? 0;
+    const apparentTemperature =
+      curr.apparent_temperature ?? hourly.apparent_temperature?.[startIdx] ?? temperature;
+    const weatherCode = curr.weather_code ?? hourly.weather_code?.[startIdx] ?? 0;
+    const precipitationNow = curr.precipitation ?? hourly.precipitation?.[startIdx] ?? 0;
+    const windSpeed = curr.wind_speed_10m ?? hourly.wind_speed_10m?.[startIdx] ?? 0;
+    const windDirection = curr.wind_direction_10m ?? hourly.wind_direction_10m?.[startIdx] ?? 0;
+    const windGusts = curr.wind_gusts_10m ?? hourly.wind_gusts_10m?.[startIdx] ?? windSpeed;
+
+    // Build 7 hourly frames (Now + 1h .. +6h) for 6-hour timelapse playback
+    const hourlyFrames: StationHourlyFrame[] = [];
+    for (let h = 0; h <= 6; h++) {
+      const idx = Math.min(hourlyTimes.length - 1, startIdx + h);
+      if (idx < 0) break;
+      hourlyFrames.push({
+        time: hourlyTimes[idx] ?? currTime,
+        temperature:
+          h === 0 ? temperature : (hourly.temperature_2m?.[idx] ?? temperature),
+        apparentTemperature:
+          h === 0
+            ? apparentTemperature
+            : (hourly.apparent_temperature?.[idx] ?? apparentTemperature),
+        weatherCode: h === 0 ? weatherCode : (hourly.weather_code?.[idx] ?? weatherCode),
+        isDay:
+          h === 0
+            ? Boolean(curr.is_day ?? 1)
+            : Boolean(hourly.is_day?.[idx] ?? curr.is_day ?? 1),
+        precipitation:
+          h === 0 ? precipitationNow : (hourly.precipitation?.[idx] ?? 0),
+        rainProb: hourly.precipitation_probability?.[idx] ?? 0,
+        windSpeed: h === 0 ? windSpeed : (hourly.wind_speed_10m?.[idx] ?? windSpeed),
+        windDirection:
+          h === 0 ? windDirection : (hourly.wind_direction_10m?.[idx] ?? windDirection),
+        windGusts: h === 0 ? windGusts : (hourly.wind_gusts_10m?.[idx] ?? windGusts),
+        cape: hourly.cape?.[idx] ?? 0,
+      });
+    }
 
     const { hazards, lightningRisk, highestSeverity } = evaluateStationHazards({
       temperature,
@@ -388,7 +552,8 @@ export async function fetchRegionWeather(
       lightningRisk,
       hazards,
       highestSeverity,
-      isSearchedTarget: targetId ? station.id === targetId : false,
+      isSearchedTarget: options?.targetId ? station.id === options.targetId : false,
+      hourlyFrames,
     };
   });
 }
@@ -489,23 +654,28 @@ export async function fetchOfficialAlerts(
       if (nwsRes.ok) {
         const geo = await nwsRes.json();
         const features = Array.isArray(geo.features) ? geo.features : [];
-        return features.slice(0, 5).map((f: { id?: string; properties?: Record<string, unknown>; geometry?: unknown }, idx: number) => {
-          const p = f.properties ?? {};
-          return {
-            id: String(f.id ?? `nws-${idx}`),
-            title: String(p.event ?? 'Weather Advisory'),
-            eventType: String(p.event ?? 'ADVISORY'),
-            severity: String(p.severity ?? 'Moderate').toUpperCase(),
-            urgency: p.urgency ? String(p.urgency).toUpperCase() : undefined,
-            areaName: String(p.areaDesc ?? 'Affected area'),
-            description: p.headline ? String(p.headline) : undefined,
-            instruction: p.instruction ? String(p.instruction) : undefined,
-            polygonCoords: parseGeoJsonPolygon(f.geometry),
-            sourceName: 'National Weather Service (NOAA)',
-            sourceUrl: 'https://www.weather.gov/',
-            expiresAt: p.expires ? String(p.expires) : undefined,
-          };
-        });
+        return features.slice(0, 5).map(
+          (
+            f: { id?: string; properties?: Record<string, unknown>; geometry?: unknown },
+            idx: number
+          ) => {
+            const p = f.properties ?? {};
+            return {
+              id: String(f.id ?? `nws-${idx}`),
+              title: String(p.event ?? 'Weather Advisory'),
+              eventType: String(p.event ?? 'ADVISORY'),
+              severity: String(p.severity ?? 'Moderate').toUpperCase(),
+              urgency: p.urgency ? String(p.urgency).toUpperCase() : undefined,
+              areaName: String(p.areaDesc ?? 'Affected area'),
+              description: p.headline ? String(p.headline) : undefined,
+              instruction: p.instruction ? String(p.instruction) : undefined,
+              polygonCoords: parseGeoJsonPolygon(f.geometry),
+              sourceName: 'National Weather Service (NOAA)',
+              sourceUrl: 'https://www.weather.gov/',
+              expiresAt: p.expires ? String(p.expires) : undefined,
+            };
+          }
+        );
       }
     } catch (err) {
       if ((err as Error).name === 'AbortError') throw err;
