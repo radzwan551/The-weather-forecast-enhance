@@ -1,0 +1,6 @@
+{
+  "name": "Cirrus Weather",
+  "description": "Real-time atmospheric forecast, hourly telemetry, 7-day outlook, solar daylight arc, and air quality monitor for any location worldwide.",
+  "requestFramePermissions": ["geolocation"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
