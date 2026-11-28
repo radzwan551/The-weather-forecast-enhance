@@ -1,9 +1,15 @@
+/**
+ * @module services/weatherApi
+ * Client service for city geocoding, browser reverse geocoding, and single-location
+ * meteorological + air quality forecast retrieval via Open-Meteo and BigDataCloud.
+ */
 import { AirQualityData, GeocodingResult, SavedLocation, WeatherBundle } from '../types/weather';
 
 const FORECAST_BASE = 'https://api.open-meteo.com/v1/forecast';
 const AQI_BASE = 'https://air-quality-api.open-meteo.com/v1/air-quality';
 const GEOCODING_BASE = 'https://geocoding-api.open-meteo.com/v1/search';
 
+/** Default pinned benchmark cities shown on initial load when no saved preferences exist. */
 export const DEFAULT_LOCATIONS: SavedLocation[] = [
   {
     id: '5391959',
@@ -52,6 +58,12 @@ export const DEFAULT_LOCATIONS: SavedLocation[] = [
   },
 ];
 
+/**
+ * Searches global cities and administrative regions matching a partial query string.
+ * @param query - User-entered location query (minimum 2 characters).
+ * @param signal - Optional AbortSignal to cancel superseded keystrokes.
+ * @returns List of up to 7 geocoded candidate locations.
+ */
 export async function searchCities(query: string, signal?: AbortSignal): Promise<GeocodingResult[]> {
   const trimmed = query.trim();
   if (trimmed.length < 2) return [];
@@ -65,6 +77,10 @@ export async function searchCities(query: string, signal?: AbortSignal): Promise
   return Array.isArray(data.results) ? data.results : [];
 }
 
+/**
+ * Resolves GPS latitude/longitude coordinates into a human-readable city/country object.
+ * Falls back to formatted coordinates if the reverse geocoding endpoint is unavailable.
+ */
 export async function reverseGeocodeName(lat: number, lon: number): Promise<SavedLocation> {
   try {
     const url = `https://api.bigdatacloud.net/data/reverse-geocode-client?latitude=${lat}&longitude=${lon}&localityLanguage=en`;
@@ -97,7 +113,15 @@ export async function reverseGeocodeName(lat: number, lon: number): Promise<Save
   };
 }
 
+/**
+ * Fetches current weather, 24h hourly telemetry, 7-day daily forecast, and US AQI data
+ * for a given location in parallel requests.
+ * @param location - Target city/coordinate metadata.
+ * @param signal - Optional AbortSignal for request cancellation.
+ * @returns Normalized `WeatherBundle` ready for dashboard rendering.
+ */
 export async function fetchWeatherBundle(location: SavedLocation, signal?: AbortSignal): Promise<WeatherBundle> {
+  // Task 1: Build Open-Meteo forecast query parameters (current, hourly, 8-day daily)
   const forecastParams = new URLSearchParams({
     latitude: location.latitude.toString(),
     longitude: location.longitude.toString(),
@@ -144,6 +168,7 @@ export async function fetchWeatherBundle(location: SavedLocation, signal?: Abort
     ].join(','),
   });
 
+  // Task 2: Build Air Quality query parameters (soft-fails gracefully if unavailable)
   const aqiParams = new URLSearchParams({
     latitude: location.latitude.toString(),
     longitude: location.longitude.toString(),
@@ -151,6 +176,7 @@ export async function fetchWeatherBundle(location: SavedLocation, signal?: Abort
     current: ['us_aqi', 'pm2_5', 'pm10', 'ozone', 'nitrogen_dioxide'].join(','),
   });
 
+  // Task 3: Execute forecast and AQI fetches concurrently
   const [forecastRes, aqiRes] = await Promise.all([
     fetch(`${FORECAST_BASE}?${forecastParams.toString()}`, { signal }),
     fetch(`${AQI_BASE}?${aqiParams.toString()}`, { signal }).catch(() => null),
@@ -162,6 +188,7 @@ export async function fetchWeatherBundle(location: SavedLocation, signal?: Abort
 
   const forecast = await forecastRes.json();
 
+  // Task 4: Parse optional Air Quality telemetry
   let airQuality: AirQualityData | null = null;
   if (aqiRes && aqiRes.ok) {
     try {
@@ -180,10 +207,10 @@ export async function fetchWeatherBundle(location: SavedLocation, signal?: Abort
     }
   }
 
+  // Task 5: Align hourly slice to the current observation hour and slice 25 points (Now + 24h)
   const hourlyTimes: string[] = forecast.hourly?.time ?? [];
   const currentTimeStr: string = forecast.current?.time ?? '';
 
-  // Find the hourly index closest to current observation time
   const currentHourPrefix = currentTimeStr.slice(0, 13);
   let startIndex = hourlyTimes.findIndex((t) => t.startsWith(currentHourPrefix));
   if (startIndex < 0) startIndex = 0;
@@ -209,6 +236,7 @@ export async function fetchWeatherBundle(location: SavedLocation, signal?: Abort
     };
   });
 
+  // Task 6: Normalize the 7-day extended daily forecast array
   const dailyDates: string[] = forecast.daily?.time ?? [];
   const daily = dailyDates.slice(0, 7).map((date, i) => ({
     date,

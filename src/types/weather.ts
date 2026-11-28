@@ -1,5 +1,13 @@
+/**
+ * @module types/weather
+ * Shared TypeScript domain models for city forecasts, air quality telemetry,
+ * regional map stations, hazard evaluations, spatial overlays, and official public alerts.
+ */
+
+/** Supported display unit systems for temperature and derived atmospheric metrics. */
 export type TemperatureUnit = 'celsius' | 'fahrenheit';
 
+/** Persisted or user-selected city/coordinate target. */
 export interface SavedLocation {
   id: string;
   name: string;
@@ -10,6 +18,7 @@ export interface SavedLocation {
   timezone?: string;
 }
 
+/** City search match returned by the Open-Meteo geocoding API. */
 export interface GeocodingResult {
   id: number;
   name: string;
@@ -21,6 +30,7 @@ export interface GeocodingResult {
   timezone?: string;
 }
 
+/** Instantaneous observed/modeled surface conditions at a location. */
 export interface CurrentConditions {
   time: string;
   temperature: number;
@@ -39,6 +49,7 @@ export interface CurrentConditions {
   uvIndex: number;
 }
 
+/** Single hourly forecast data point for the 24-hour telemetry chart. */
 export interface HourlyPoint {
   time: string;
   temperature: number;
@@ -53,6 +64,7 @@ export interface HourlyPoint {
   isDay: boolean;
 }
 
+/** Aggregated daily forecast metrics for the 7-day extended outlook. */
 export interface DailyForecast {
   date: string;
   weatherCode: number;
@@ -67,6 +79,7 @@ export interface DailyForecast {
   windGustsMax: number;
 }
 
+/** Surface air quality index and pollutant concentration snapshot. */
 export interface AirQualityData {
   usAqi: number;
   pm25: number;
@@ -75,6 +88,7 @@ export interface AirQualityData {
   nitrogenDioxide: number;
 }
 
+/** Complete forecast payload assembled for the active city dashboard. */
 export interface WeatherBundle {
   location: SavedLocation;
   timezone: string;
@@ -86,8 +100,10 @@ export interface WeatherBundle {
   fetchedAt: number;
 }
 
+/** Preconfigured continental/macro-region viewports for the regional map. */
 export type RegionId = 'us' | 'eu' | 'asia' | 'americas' | 'oceania';
 
+/** Geographic weather station or synthetic spatial grid sample node. */
 export interface RegionalStation {
   id: string;
   name: string;
@@ -97,6 +113,7 @@ export interface RegionalStation {
   longitude: number;
 }
 
+/** Regional map viewport preset paired with representative benchmark stations. */
 export interface RegionPreset {
   id: RegionId;
   label: string;
@@ -105,6 +122,7 @@ export interface RegionPreset {
   stations: RegionalStation[];
 }
 
+/** Categorized meteorological hazard classifications evaluated per station. */
 export type HazardKind =
   | 'lightning'
   | 'heavy-rain'
@@ -114,8 +132,10 @@ export type HazardKind =
   | 'fog'
   | 'rain-watch';
 
+/** Relative severity tiers used for marker styling and hazard sorting. */
 export type HazardSeverity = 'severe' | 'moderate' | 'advisory' | 'none';
 
+/** Evaluated local weather hazard derived from forecast parameters. */
 export interface WeatherHazard {
   kind: HazardKind;
   label: string;
@@ -123,14 +143,17 @@ export interface WeatherHazard {
   detail: string;
 }
 
+/** Spatial field overlay layer modes available on the regional map. */
 export type WeatherOverlayMode = 'precipitation' | 'thermal' | 'wind';
 
+/** Metadata describing the active zoom-adaptive Numerical Weather Prediction model. */
 export interface WeatherModelInfo {
   id: string;
   label: string;
   resolution: string;
 }
 
+/** Single hourly snapshot (Now through +6h) used during 6-hour timelapse playback. */
 export interface StationHourlyFrame {
   time: string;
   temperature: number;
@@ -145,6 +168,7 @@ export interface StationHourlyFrame {
   cape: number;
 }
 
+/** Station-level weather reading including hazards and 7-frame timelapse series. */
 export interface StationWeatherReading {
   station: RegionalStation;
   temperature: number;
@@ -166,6 +190,7 @@ export interface StationWeatherReading {
   hourlyFrames: StationHourlyFrame[];
 }
 
+/** Official government/meteorological agency alert and optional polygon boundary. */
 export interface OfficialWeatherAlert {
   id: string;
   title: string;

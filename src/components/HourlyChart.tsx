@@ -1,3 +1,9 @@
+/**
+ * @module components/HourlyChart
+ * Interactive 24-hour atmospheric telemetry SVG chart with metric mode tabs
+ * (Temperature, Precipitation, Wind, UV Index), pointer crosshair scrubbing,
+ * and a synchronized hourly strip below.
+ */
 import React, { useMemo, useState } from 'react';
 import { HourlyPoint, TemperatureUnit } from '../types/weather';
 import {
@@ -9,8 +15,10 @@ import {
 } from '../utils/weatherCodes';
 import { WeatherGlyph } from './WeatherGlyph';
 
+/** Selectable atmospheric series displayed in the 24-hour curve. */
 export type HourlyMetricMode = 'temperature' | 'precipitation' | 'wind' | 'uv';
 
+/** Props for the `HourlyChart` component. */
 interface HourlyChartProps {
   hourly: HourlyPoint[];
   unit: TemperatureUnit;
@@ -25,6 +33,9 @@ const PAD_RIGHT = 16;
 const PAD_TOP = 20;
 const PAD_BOTTOM = 30;
 
+/**
+ * Renders an interactive 24-hour SVG area/line chart paired with a scrollable hourly strip.
+ */
 export const HourlyChart: React.FC<HourlyChartProps> = ({
   hourly,
   unit,
@@ -34,6 +45,7 @@ export const HourlyChart: React.FC<HourlyChartProps> = ({
   const points = hourly.slice(0, 24);
   const [activeIndex, setActiveIndex] = useState<number>(0);
 
+  // Task 1: Project the active weather metric across the next 24 hourly timestamps
   const values = useMemo(() => {
     return points.map((p) => {
       switch (mode) {
@@ -49,6 +61,7 @@ export const HourlyChart: React.FC<HourlyChartProps> = ({
     });
   }, [points, mode, unit]);
 
+  // Task 2: Compute padded Y-axis domain bounds tailored to the selected metric
   const { minVal, maxVal } = useMemo(() => {
     if (values.length === 0) return { minVal: 0, maxVal: 10 };
     if (mode === 'precipitation') return { minVal: 0, maxVal: 100 };
@@ -65,6 +78,7 @@ export const HourlyChart: React.FC<HourlyChartProps> = ({
   const plotW = CHART_WIDTH - PAD_LEFT - PAD_RIGHT;
   const plotH = CHART_HEIGHT - PAD_TOP - PAD_BOTTOM;
 
+  // Task 3: Map series values into SVG pixel coordinates
   const coords = useMemo(() => {
     const denom = Math.max(1, values.length - 1);
     const range = Math.max(1, maxVal - minVal);
@@ -75,6 +89,7 @@ export const HourlyChart: React.FC<HourlyChartProps> = ({
     });
   }, [values, minVal, maxVal, plotW, plotH]);
 
+  // Task 4: Build SVG polyline and gradient-fill polygon path commands
   const linePath = useMemo(() => {
     if (coords.length === 0) return '';
     return coords
@@ -101,6 +116,7 @@ export const HourlyChart: React.FC<HourlyChartProps> = ({
           ? '#F59E0B'
           : '#2563EB';
 
+  /** Formats the inspected hourly point value for the header readout. */
   const formatMetricValue = (pt: HourlyPoint): string => {
     switch (mode) {
       case 'temperature':
@@ -116,6 +132,7 @@ export const HourlyChart: React.FC<HourlyChartProps> = ({
     }
   };
 
+  /** Formats numeric gridline labels along the chart's left Y-axis. */
   const formatYAxisTick = (val: number): string => {
     const rounded = Math.round(val);
     if (mode === 'temperature') return `${rounded}°`;
@@ -125,6 +142,7 @@ export const HourlyChart: React.FC<HourlyChartProps> = ({
 
   const midVal = (minVal + maxVal) / 2;
 
+  /** Maps horizontal pointer position over the SVG canvas to the nearest hourly index. */
   const handlePointerMove = (e: React.PointerEvent<SVGSVGElement>) => {
     if (points.length === 0) return;
     const rect = e.currentTarget.getBoundingClientRect();

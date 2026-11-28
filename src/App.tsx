@@ -1,3 +1,9 @@
+/**
+ * @module App
+ * Root Cirrus Weather dashboard orchestrating saved cities, global city search,
+ * browser geolocation, unit/theme persistence, the 7-day forecast workspace,
+ * and the synchronized Google Maps Regional Map view.
+ */
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Bookmark,
@@ -46,6 +52,9 @@ const STORAGE_ACTIVE_KEY = 'cirrus.activeLocationId.v1';
 const STORAGE_UNIT_KEY = 'cirrus.unit.v1';
 const STORAGE_THEME_KEY = 'cirrus.theme.v1';
 
+/**
+ * Loads pinned locations from `localStorage`, falling back to `DEFAULT_LOCATIONS`.
+ */
 function readInitialSavedLocations(): SavedLocation[] {
   try {
     const raw = localStorage.getItem(STORAGE_LOCATIONS_KEY);
@@ -59,6 +68,9 @@ function readInitialSavedLocations(): SavedLocation[] {
   return DEFAULT_LOCATIONS;
 }
 
+/**
+ * Loads the persisted temperature unit preference (`celsius` or `fahrenheit`).
+ */
 function readInitialUnit(): TemperatureUnit {
   try {
     const stored = localStorage.getItem(STORAGE_UNIT_KEY);
@@ -69,6 +81,9 @@ function readInitialUnit(): TemperatureUnit {
   return 'celsius';
 }
 
+/**
+ * Loads the persisted UI color theme (`light` or `dark`).
+ */
 function readInitialTheme(): 'light' | 'dark' {
   try {
     const stored = localStorage.getItem(STORAGE_THEME_KEY);
@@ -79,6 +94,10 @@ function readInitialTheme(): 'light' | 'dark' {
   return 'light';
 }
 
+/**
+ * Root application component managing workspace routing (`forecast` vs `map`),
+ * location telemetry fetching, city autocomplete search, and persistent preferences.
+ */
 export default function App() {
   const [savedLocations, setSavedLocations] = useState<SavedLocation[]>(readInitialSavedLocations);
   const [activeLocation, setActiveLocation] = useState<SavedLocation>(() => {
@@ -113,7 +132,7 @@ export default function App() {
   const [searchOpen, setSearchOpen] = useState<boolean>(false);
   const searchContainerRef = useRef<HTMLDivElement>(null);
 
-  // Sync dark mode class on <html>
+  // Task: Apply `.dark` class to `<html>` and persist theme preference
   useEffect(() => {
     const root = document.documentElement;
     if (theme === 'dark') {
@@ -128,12 +147,14 @@ export default function App() {
     }
   }, [theme]);
 
+  // Task: Listen for Google Maps Platform quota/auth events emitted by main.tsx or regionalWeatherApi
   useEffect(() => {
     const onQuotaExceeded = () => setMapsQuotaExceeded(true);
     window.addEventListener('gmp-quota-exceeded', onQuotaExceeded);
     return () => window.removeEventListener('gmp-quota-exceeded', onQuotaExceeded);
   }, []);
 
+  // Task: Persist temperature unit, saved cities, and active city to localStorage
   useEffect(() => {
     try {
       localStorage.setItem(STORAGE_UNIT_KEY, unit);
@@ -158,6 +179,9 @@ export default function App() {
     }
   }, [activeLocation]);
 
+  /**
+   * Task: Fetch forecast and air quality telemetry for `loc`, returning an abort cleanup callback.
+   */
   const loadWeather = useCallback(async (loc: SavedLocation) => {
     const controller = new AbortController();
     setLoading(true);
@@ -177,6 +201,7 @@ export default function App() {
     return () => controller.abort();
   }, []);
 
+  // Task: Reload forecast bundle whenever the active city changes
   useEffect(() => {
     let cleanup: (() => void) | undefined;
     loadWeather(activeLocation).then((abortFn) => {
@@ -187,7 +212,7 @@ export default function App() {
     };
   }, [activeLocation, loadWeather]);
 
-  // Debounced city search
+  // Task: Debounce city autocomplete search queries (260ms) with AbortController cancellation
   useEffect(() => {
     const trimmed = searchQuery.trim();
     if (trimmed.length < 2) {
@@ -218,7 +243,7 @@ export default function App() {
     };
   }, [searchQuery]);
 
-  // Close search dropdown on outside click or Escape
+  // Task: Dismiss search dropdown on outside pointer click or Escape key
   useEffect(() => {
     const handleClickOutside = (e: MouseEvent) => {
       if (
@@ -241,6 +266,10 @@ export default function App() {
     };
   }, []);
 
+  /**
+   * Commits a searched city selection, increments `locationUpdateSeq` to pan/sync the map,
+   * and closes the search dropdown.
+   */
   const handleSelectSearchResult = (res: GeocodingResult) => {
     const nextLoc: SavedLocation = {
       id: String(res.id),
@@ -259,6 +288,7 @@ export default function App() {
     setGeoNotice(null);
   };
 
+  /** Switches to the Forecast tab and smoothly scrolls to a target section anchor. */
   const navigateToForecastSection = (sectionId: string) => {
     setActiveTab('forecast');
     window.setTimeout(() => {
@@ -266,12 +296,17 @@ export default function App() {
     }, 40);
   };
 
+  /** Transitions from a regional map station popup back to that city's full 7-day forecast. */
   const handleInspectCityFromMap = (loc: SavedLocation) => {
     setActiveLocation(loc);
     setActiveTab('forecast');
     window.scrollTo({ top: 0, behavior: 'smooth' });
   };
 
+  /**
+   * Requests browser geolocation coordinates, reverse-geocodes the nearest city name,
+   * updates the active location (and map), and saves it to the pinned cities list.
+   */
   const handleLocateMe = () => {
     if (!('geolocation' in navigator)) {
       setGeoNotice('Geolocation is not supported in this browser. Search any city below.');
@@ -315,6 +350,7 @@ export default function App() {
     [savedLocations, activeLocation.id]
   );
 
+  /** Pins or unpins the active city in `savedLocations` (retaining at least one entry). */
   const toggleSaveLocation = () => {
     setSavedLocations((prev) => {
       if (prev.some((l) => l.id === activeLocation.id)) {

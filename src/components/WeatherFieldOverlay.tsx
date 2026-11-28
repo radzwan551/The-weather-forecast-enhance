@@ -1,7 +1,14 @@
+/**
+ * @module components/WeatherFieldOverlay
+ * Custom Google Maps `OverlayView` rendering inverse-distance-weighted (IDW) spatial
+ * weather heatmaps and wind flow vectors on an HTML5 2D `<canvas>` synchronized with
+ * map pan/zoom and the 6-hour timelapse scrubber.
+ */
 import React, { useEffect, useRef } from 'react';
 import { useMap } from '@vis.gl/react-google-maps';
 import { StationWeatherReading, WeatherOverlayMode } from '../types/weather';
 
+/** Props for the `WeatherFieldOverlay` component. */
 interface WeatherFieldOverlayProps {
   readings: StationWeatherReading[];
   mode: WeatherOverlayMode;
@@ -9,6 +16,7 @@ interface WeatherFieldOverlayProps {
   frameIndex: number; // 0 = Now, 1..6 = +1h..+6h timelapse
 }
 
+/** Screen-space projected meteorological sample point used during IDW field evaluation. */
 interface ProjectedPoint {
   x: number;
   y: number;
@@ -18,10 +26,16 @@ interface ProjectedPoint {
   windRad: number; // direction vector TO which air flows
 }
 
+/** Linearly interpolates between scalar `a` and `b` at factor `t` in `[0, 1]`. */
 function lerp(a: number, b: number, t: number): number {
   return a + (b - a) * t;
 }
 
+/**
+ * Samples a piecewise-linear RGBA color ramp at scalar value `val`.
+ * @param val - Interpolated meteorological field value.
+ * @param stops - Ordered array of `{ v, rgba }` color stops.
+ */
 function interpolateStops(
   val: number,
   stops: Array<{ v: number; rgba: [number, number, number, number] }>
@@ -46,6 +60,7 @@ function interpolateStops(
   return last.rgba;
 }
 
+/** Thermal field color ramp (°C) from arctic blue to extreme heat red. */
 const THERMAL_STOPS: Array<{ v: number; rgba: [number, number, number, number] }> = [
   { v: -10, rgba: [37, 99, 235, 130] },   // Arctic blue
   { v: 2, rgba: [56, 189, 248, 115] },    // Cold sky
@@ -55,6 +70,7 @@ const THERMAL_STOPS: Array<{ v: number; rgba: [number, number, number, number] }
   { v: 40, rgba: [220, 38, 38, 145] },    // Extreme heat red
 ];
 
+/** Precipitation intensity color ramp (0–100 composite probability/rainfall score). */
 const PRECIP_STOPS: Array<{ v: number; rgba: [number, number, number, number] }> = [
   { v: 0, rgba: [56, 189, 248, 0] },      // Dry transparent
   { v: 18, rgba: [56, 189, 248, 40] },    // Very light mist
@@ -63,6 +79,7 @@ const PRECIP_STOPS: Array<{ v: number; rgba: [number, number, number, number] }>
   { v: 88, rgba: [124, 58, 237, 160] },   // Intense storm cell
 ];
 
+/** Wind velocity color ramp (km/h) from calm teal to gale-force red. */
 const WIND_STOPS: Array<{ v: number; rgba: [number, number, number, number] }> = [
   { v: 0, rgba: [20, 184, 166, 35] },     // Calm
   { v: 20, rgba: [16, 185, 129, 75] },    // Moderate breeze
@@ -70,6 +87,10 @@ const WIND_STOPS: Array<{ v: number; rgba: [number, number, number, number] }> =
   { v: 60, rgba: [239, 68, 68, 135] },    // Gale force
 ];
 
+/**
+ * Attaches an imperatively managed Google Maps `OverlayView` canvas layer that renders
+ * continuous precipitation, heat/thermal, or wind vector fields over the map viewport.
+ */
 export const WeatherFieldOverlay: React.FC<WeatherFieldOverlayProps> = ({
   readings,
   mode,
@@ -82,13 +103,16 @@ export const WeatherFieldOverlay: React.FC<WeatherFieldOverlayProps> = ({
 
   const overlayRef = useRef<google.maps.OverlayView | null>(null);
 
+  // Task 1: Mount custom `google.maps.OverlayView` onto the map's overlayLayer pane
   useEffect(() => {
     if (!map || typeof google === 'undefined' || !google.maps) return;
 
+    /** Canvas-backed Google Maps overlay for spatial meteorological field interpolation. */
     class MeteorologicalCanvasOverlay extends google.maps.OverlayView {
       private canvas: HTMLCanvasElement | null = null;
       private offscreen: HTMLCanvasElement | null = null;
 
+      /** Creates primary and offscreen canvases when attached to the map pane. */
       onAdd() {
         const canvas = document.createElement('canvas');
         canvas.style.position = 'absolute';
@@ -99,6 +123,7 @@ export const WeatherFieldOverlay: React.FC<WeatherFieldOverlayProps> = ({
         panes?.overlayLayer.appendChild(canvas);
       }
 
+      /** Detaches canvas DOM elements and clears references on unmount. */
       onRemove() {
         if (this.canvas && this.canvas.parentNode) {
           this.canvas.parentNode.removeChild(this.canvas);
@@ -107,6 +132,7 @@ export const WeatherFieldOverlay: React.FC<WeatherFieldOverlayProps> = ({
         this.offscreen = null;
       }
 
+      /** Projects stations into screen pixels, rasterizes the IDW scalar field, and draws wind vectors. */
       draw() {
         const canvas = this.canvas;
         const offscreen = this.offscreen;
@@ -133,6 +159,7 @@ export const WeatherFieldOverlay: React.FC<WeatherFieldOverlayProps> = ({
         const bounds = map?.getBounds();
         if (!bounds) return;
 
+        // Subtask A: Align canvas bounding box with the visible Google Maps div-pixel viewport
         const ne = projection.fromLatLngToDivPixel(bounds.getNorthEast());
         const sw = projection.fromLatLngToDivPixel(bounds.getSouthWest());
         if (!ne || !sw) return;
@@ -152,7 +179,7 @@ export const WeatherFieldOverlay: React.FC<WeatherFieldOverlayProps> = ({
         if (!ctx) return;
         ctx.clearRect(0, 0, width, height);
 
-        // Project stations into viewport coordinates using the active timelapse hour frame
+        // Subtask B: Project station coordinates and extract active timelapse frame values
         const projected: ProjectedPoint[] = [];
         for (const r of curReadings) {
           const px = projection.fromLatLngToDivPixel(
@@ -169,10 +196,11 @@ export const WeatherFieldOverlay: React.FC<WeatherFieldOverlayProps> = ({
           const windSpd = frame ? frame.windSpeed : r.windSpeed;
           const windDir = frame ? frame.windDirection : r.windDirection;
 
-          // Combine hourly rain probability and hourly mm/h intensity
+          // Combine hourly rain probability and hourly mm/h intensity into 0..100 score
           const rainBoost = Math.min(45, precipVol * 14);
           const precipScore = Math.min(100, rainProb * 0.72 + rainBoost);
 
+          // Convert meteorological "from" azimuth into vector "to" direction in radians
           const flowDeg = (windDir + 180) % 360;
           const windRad = ((flowDeg - 90) * Math.PI) / 180;
 
@@ -188,6 +216,7 @@ export const WeatherFieldOverlay: React.FC<WeatherFieldOverlayProps> = ({
 
         if (projected.length === 0) return;
 
+        // Subtask C: Rasterize downsampled IDW grid onto offscreen ImageData buffer
         const step = 12;
         const gw = Math.max(8, Math.ceil(width / step));
         const gh = Math.max(8, Math.ceil(height / step));
@@ -253,12 +282,14 @@ export const WeatherFieldOverlay: React.FC<WeatherFieldOverlayProps> = ({
 
         octx.putImageData(imgData, 0, 0);
 
+        // Subtask D: Bilinearly upscale smooth color field onto the visible map canvas
         ctx.save();
         ctx.imageSmoothingEnabled = true;
         ctx.imageSmoothingQuality = 'high';
         ctx.drawImage(offscreen, 0, 0, width, height);
         ctx.restore();
 
+        // Subtask E: Draw interpolated directional wind flow arrows when Wind mode is active
         if (curMode === 'wind') {
           const spacing = 56;
           ctx.save();
@@ -341,6 +372,7 @@ export const WeatherFieldOverlay: React.FC<WeatherFieldOverlayProps> = ({
     };
   }, [map]);
 
+  // Task 2: Trigger canvas repaint whenever station data, overlay mode, visibility, or timelapse hour updates
   useEffect(() => {
     overlayRef.current?.draw();
   }, [readings, mode, visible, frameIndex]);

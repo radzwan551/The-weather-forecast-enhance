@@ -1,3 +1,10 @@
+/**
+ * @module components/RegionalWeatherMap
+ * Interactive Google Maps regional weather, hazard, and spatial field explorer.
+ * Features zoom-adaptive NWP model switching, viewport grid sampling,
+ * 2D precipitation/thermal/wind overlays, a 6-hour forecast timelapse scrubber,
+ * lightning/hazard radius rings, and official Google Weather API / NOAA NWS alert polygons.
+ */
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   APIProvider,
@@ -56,6 +63,7 @@ import {
 import { WeatherFieldOverlay } from './WeatherFieldOverlay';
 import { WeatherGlyph } from './WeatherGlyph';
 
+/** Props for `RegionalWeatherMap`. */
 interface RegionalWeatherMapProps {
   activeLocation: SavedLocation;
   locationUpdateSeq: number;
@@ -64,6 +72,7 @@ interface RegionalWeatherMapProps {
   onInspectCityForecast: (loc: SavedLocation) => void;
 }
 
+/** Geographic bounds and zoom snapshot emitted after user pan/zoom settles. */
 interface ViewportSnapshot {
   zoom: number;
   center: { lat: number; lng: number };
@@ -72,8 +81,12 @@ interface ViewportSnapshot {
 
 const MAPS_API_KEY = (import.meta.env.VITE_GOOGLE_MAPS_API_KEY as string | undefined) || '';
 
+/** Ordered cycle sequence used by the "Swap Overlay" button. */
 const OVERLAY_ORDER: WeatherOverlayMode[] = ['precipitation', 'thermal', 'wind'];
 
+/**
+ * Resolves station metrics at a given timelapse offset (`0` = current observation, `1..6` = +1h..+6h).
+ */
 function getReadingAtFrame(reading: StationWeatherReading, frameIndex: number) {
   const frame = reading.hourlyFrames[frameIndex] ?? reading.hourlyFrames[0];
   if (!frame || frameIndex === 0) {
@@ -116,6 +129,9 @@ function getReadingAtFrame(reading: StationWeatherReading, frameIndex: number) {
   };
 }
 
+/**
+ * Maps a Celsius temperature value to contrasting background, text, and border colors for marker pills.
+ */
 function getTempBadgeColors(tempCelsius: number): { bg: string; text: string; border: string } {
   if (tempCelsius <= 0) return { bg: '#EFF6FF', text: '#1E3A8A', border: '#93C5FD' };
   if (tempCelsius <= 12) return { bg: '#F0F9FF', text: '#0C4A6E', border: '#7DD3FC' };
@@ -124,6 +140,9 @@ function getTempBadgeColors(tempCelsius: number): { bg: string; text: string; bo
   return { bg: '#FEF2F2', text: '#991B1B', border: '#FCA5A5' };
 }
 
+/**
+ * Selects a Lucide icon element corresponding to a station's meteorological hazard category.
+ */
 function getHazardIcon(kind: HazardKind, size = 14) {
   switch (kind) {
     case 'lightning':
@@ -142,6 +161,9 @@ function getHazardIcon(kind: HazardKind, size = 14) {
   }
 }
 
+/**
+ * Returns Tailwind color utility classes for hazard and alert severity cards.
+ */
 function getSeverityBadgeStyle(severity: string): string {
   const norm = severity.toLowerCase();
   if (norm === 'severe' || norm === 'extreme') {
@@ -156,6 +178,10 @@ function getSeverityBadgeStyle(severity: string): string {
   return 'bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 border-slate-200 dark:border-slate-700';
 }
 
+/**
+ * Headless map-controller component synchronizing imperative Google Maps camera moves,
+ * debounced viewport-idle grid sampling, hazard radius circles, and official alert polygons.
+ */
 const MapCameraAndHazardOverlays: React.FC<{
   targetCenter: { lat: number; lng: number };
   targetZoom: number;
@@ -180,6 +206,7 @@ const MapCameraAndHazardOverlays: React.FC<{
   const onViewportIdleRef = useRef(onViewportIdle);
   onViewportIdleRef.current = onViewportIdle;
 
+  // Task 1: Programmatically pan and zoom the map when target city or region preset changes
   useEffect(() => {
     if (!map) return;
     ignoreNextIdleRef.current = true;
@@ -187,6 +214,7 @@ const MapCameraAndHazardOverlays: React.FC<{
     map.setZoom(targetZoom);
   }, [map, targetCenter, targetZoom, cameraNonce]);
 
+  // Task 2: Debounce user pan/zoom `idle` events to update zoom-adaptive models and viewport sampling
   useEffect(() => {
     if (!map || typeof google === 'undefined' || !google.maps) return;
 
@@ -225,7 +253,7 @@ const MapCameraAndHazardOverlays: React.FC<{
     };
   }, [map]);
 
-  // Native Google Maps Circle overlays for active lightning/storm/hazard zones
+  // Task 3: Render native Google Maps Circle overlays for active lightning/storm/hazard zones
   useEffect(() => {
     if (!map || typeof google === 'undefined' || !google.maps || !showHazards) return;
 
@@ -267,7 +295,7 @@ const MapCameraAndHazardOverlays: React.FC<{
     };
   }, [map, readings, frameIndex, showHazards]);
 
-  // Official alert polygons returned by Google Weather API / NWS
+  // Task 4: Render official government alert polygons returned by Google Weather API / NWS
   useEffect(() => {
     if (!map || typeof google === 'undefined' || !google.maps || !showHazards) return;
 
@@ -300,6 +328,7 @@ const MapCameraAndHazardOverlays: React.FC<{
   return null;
 };
 
+/** Props for an individual weather station marker and its bound InfoWindow. */
 interface StationMarkerProps {
   reading: StationWeatherReading;
   frameIndex: number;
@@ -312,6 +341,10 @@ interface StationMarkerProps {
   onInspectCityForecast: (loc: SavedLocation) => void;
 }
 
+/**
+ * Renders a Google Maps `AdvancedMarker` telemetry badge colored by active overlay/hazard severity
+ * along with an anchored `InfoWindow` popup on click.
+ */
 const StationMarkerItem: React.FC<StationMarkerProps> = ({
   reading,
   frameIndex,
@@ -480,6 +513,9 @@ const StationMarkerItem: React.FC<StationMarkerProps> = ({
   );
 };
 
+/**
+ * Displays a non-blocking fallback overlay if the Google Maps JS API fails to authenticate or load.
+ */
 const MapStatusNotice: React.FC = () => {
   const status = useApiLoadingStatus();
   if (status !== APILoadingStatus.FAILED && status !== APILoadingStatus.AUTH_FAILURE) {
@@ -498,6 +534,10 @@ const MapStatusNotice: React.FC = () => {
   );
 };
 
+/**
+ * Primary Regional Map workspace tab combining Google Maps, spatial field overlays,
+ * 6-hour forecast timelapse controls, official alert attribution, and station hazard inspection.
+ */
 export const RegionalWeatherMap: React.FC<RegionalWeatherMapProps> = ({
   activeLocation,
   locationUpdateSeq,
@@ -546,6 +586,10 @@ export const RegionalWeatherMap: React.FC<RegionalWeatherMapProps> = ({
   const abortRef = useRef<AbortController | null>(null);
   const lastViewportKeyRef = useRef<string>('');
 
+  /**
+   * Task: Batch-fetch meteorological readings for `stations` using the chosen NWP `model`,
+   * cancelling any in-flight regional query first.
+   */
   const loadStations = useCallback(
     async (
       stations: RegionalStation[],
@@ -593,7 +637,7 @@ export const RegionalWeatherMap: React.FC<RegionalWeatherMapProps> = ({
     []
   );
 
-  // Sync map whenever the user searches a city/region, picks a saved city, or clicks Locate Me
+  // Task: Sync map camera & surrounding stations whenever searched city, saved pin, or Locate Me updates
   useEffect(() => {
     const nearestId = findNearestRegionId(activeLocation.latitude, activeLocation.longitude);
     setRegionId(nearestId);
@@ -632,7 +676,7 @@ export const RegionalWeatherMap: React.FC<RegionalWeatherMapProps> = ({
     };
   }, [activeLocation, locationUpdateSeq, loadStations]);
 
-  // 6-hour timelapse playback interval
+  // Task: Advance 6-hour timelapse frame index every 950ms while playback is active
   useEffect(() => {
     if (!isPlaying) return;
     const timer = window.setInterval(() => {
@@ -641,7 +685,9 @@ export const RegionalWeatherMap: React.FC<RegionalWeatherMapProps> = ({
     return () => window.clearInterval(timer);
   }, [isPlaying]);
 
-  // Zoom-adaptive viewport model & grid sampling when user zooms or pans the map
+  /**
+   * Task: Switch regional NWP model and sample a 3x4 viewport grid when zooming or panning.
+   */
   const handleViewportIdle = useCallback(
     (snapshot: ViewportSnapshot) => {
       setCurrentZoom(snapshot.zoom);
@@ -689,6 +735,7 @@ export const RegionalWeatherMap: React.FC<RegionalWeatherMapProps> = ({
     [activeLocation, loadStations]
   );
 
+  /** Pans/zooms to a macro-region preset (`us`, `eu`, `asia`, `americas`, `oceania`). */
   const handleSelectRegionPreset = (id: RegionId) => {
     setRegionId(id);
     setFrameIndex(0);
@@ -710,6 +757,7 @@ export const RegionalWeatherMap: React.FC<RegionalWeatherMapProps> = ({
     loadStations(preset.stations, model);
   };
 
+  /** Cycles the active spatial overlay through Precipitation -> Heat / Thermal -> Wind. */
   const handleSwapOverlay = () => {
     setOverlayVisible(true);
     setOverlayMode((prev) => {
@@ -723,6 +771,7 @@ export const RegionalWeatherMap: React.FC<RegionalWeatherMapProps> = ({
     [readings, selectedStationId]
   );
 
+  // Task: Fetch official public weather alerts for the currently inspected station
   useEffect(() => {
     if (!selectedReading) {
       setOfficialAlerts([]);
@@ -749,6 +798,7 @@ export const RegionalWeatherMap: React.FC<RegionalWeatherMapProps> = ({
     return () => controller.abort();
   }, [selectedReading]);
 
+  // Task: Filter out synthetic interpolation grid nodes so only real named stations appear in UI lists
   const visibleListStations = useMemo(() => {
     const named = readings.filter(
       (r) => !r.station.id.startsWith('grid-') && !r.station.id.startsWith('vp-grid-')
@@ -756,6 +806,7 @@ export const RegionalWeatherMap: React.FC<RegionalWeatherMapProps> = ({
     return named.length > 0 ? named : readings;
   }, [readings]);
 
+  // Task: Derive and rank stations experiencing active hazards or notable rainfall risk
   const activeHazardStations = useMemo(() => {
     const rank = { severe: 3, moderate: 2, advisory: 1, none: 0 };
     return visibleListStations
@@ -774,6 +825,7 @@ export const RegionalWeatherMap: React.FC<RegionalWeatherMapProps> = ({
       });
   }, [visibleListStations, frameIndex]);
 
+  /** Centers the map on a chosen station and optionally opens its InfoWindow popup. */
   const handleFocusStation = (r: StationWeatherReading, openInfo = false) => {
     setSelectedStationId(r.station.id);
     setInfoWindowStationId(openInfo ? r.station.id : null);

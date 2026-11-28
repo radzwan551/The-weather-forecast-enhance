@@ -1,3 +1,11 @@
+/**
+ * @module services/regionalWeatherApi
+ * Regional meteorological aggregation service.
+ * Provides macro-region station presets, zoom-adaptive NWP model selection,
+ * spatial grid generation (surrounding sectors + viewport sampling), hazard classification,
+ * batched Open-Meteo multi-point queries with 6-hour timelapse frames, and official
+ * Google Weather API / NOAA NWS alert lookups.
+ */
 import {
   HazardSeverity,
   OfficialWeatherAlert,
@@ -13,6 +21,7 @@ import {
 
 const FORECAST_BASE = 'https://api.open-meteo.com/v1/forecast';
 
+/** Macro-region camera presets paired with representative meteorological anchor stations. */
 export const REGION_PRESETS: RegionPreset[] = [
   {
     id: 'us',
@@ -115,10 +124,16 @@ export const REGION_PRESETS: RegionPreset[] = [
   },
 ];
 
+/**
+ * Looks up a regional viewport preset by ID, defaulting to `'us'` if unmatched.
+ */
 export function getRegionPreset(id: RegionId): RegionPreset {
   return REGION_PRESETS.find((r) => r.id === id) ?? REGION_PRESETS[0];
 }
 
+/**
+ * Finds the macro-region preset whose stations lie closest to a target coordinate pair.
+ */
 export function findNearestRegionId(lat: number, lng: number): RegionId {
   let bestId: RegionId = 'us';
   let bestDist = Infinity;
@@ -198,10 +213,12 @@ export function selectRegionalWeatherModel(
   };
 }
 
+/** Clamps latitude inside valid Mercator bounds `[-80, 80]` to avoid polar distortion. */
 function clampLat(lat: number): number {
   return Math.max(-80, Math.min(80, lat));
 }
 
+/** Normalizes longitude into the standard `[-180, 180]` degree range. */
 function wrapLng(lng: number): number {
   let v = lng;
   while (v > 180) v -= 360;
@@ -210,7 +227,8 @@ function wrapLng(lng: number): number {
 }
 
 /**
- * Generates surrounding meteorological grid nodes around a searched location.
+ * Generates the searched target station plus an 8-point radial meteorological ring around it
+ * so local spatial field overlays render smoothly around any searched city.
  */
 export function buildSurroundingStations(loc: SavedLocation): RegionalStation[] {
   const shortCode =
@@ -301,6 +319,11 @@ const SEVERITY_RANK: Record<HazardSeverity, number> = {
   none: 0,
 };
 
+/**
+ * Evaluates surface observations and convective instability (CAPE) to classify
+ * active hazards (lightning, heavy rain, high wind, extreme heat, freeze, fog)
+ * and compute overall station severity.
+ */
 export function evaluateStationHazards(params: {
   temperature: number;
   apparentTemperature: number;
@@ -319,6 +342,7 @@ export function evaluateStationHazards(params: {
   const hazards: WeatherHazard[] = [];
   let lightningRisk: 'High' | 'Elevated' | 'Low' = 'Low';
 
+  // Task 1: Assess thunderstorm / convective CAPE lightning risk
   if (params.weatherCode >= 95) {
     lightningRisk = 'High';
     hazards.push({
@@ -339,6 +363,7 @@ export function evaluateStationHazards(params: {
     lightningRisk = 'Elevated';
   }
 
+  // Task 2: Check short-term heavy rainfall or rain watch conditions
   if (
     params.precipitationNow >= 4 ||
     params.rainSumNext12h >= 15 ||
@@ -361,6 +386,7 @@ export function evaluateStationHazards(params: {
     });
   }
 
+  // Task 3: Flag damaging wind gusts (>= 55 km/h)
   if (params.windGusts >= 55) {
     hazards.push({
       kind: 'wind',
@@ -370,6 +396,7 @@ export function evaluateStationHazards(params: {
     });
   }
 
+  // Task 4: Flag extreme apparent heat
   if (params.apparentTemperature >= 38) {
     hazards.push({
       kind: 'heat',
@@ -379,6 +406,7 @@ export function evaluateStationHazards(params: {
     });
   }
 
+  // Task 5: Flag freezing precipitation, snow, or icy surface advisories
   const isFreezingPrecip = [56, 57, 66, 67, 71, 73, 75, 77, 85, 86].includes(params.weatherCode);
   if (isFreezingPrecip || (params.temperature <= 0 && params.rainProbNext12h >= 40)) {
     hazards.push({
@@ -389,6 +417,7 @@ export function evaluateStationHazards(params: {
     });
   }
 
+  // Task 6: Flag dense fog or severely reduced visibility (< 1 km)
   if (params.weatherCode === 45 || params.weatherCode === 48 || params.visibility < 1000) {
     hazards.push({
       kind: 'fog',
@@ -398,6 +427,7 @@ export function evaluateStationHazards(params: {
     });
   }
 
+  // Task 7: Derive overall highest severity tier across detected hazards
   let highestSeverity: HazardSeverity = 'none';
   for (const h of hazards) {
     if (SEVERITY_RANK[h.severity] > SEVERITY_RANK[highestSeverity]) {
@@ -408,6 +438,12 @@ export function evaluateStationHazards(params: {
   return { hazards, lightningRisk, highestSeverity };
 }
 
+/**
+ * Executes a single batched Open-Meteo multi-coordinate request for a list of stations/grid nodes,
+ * building current snapshots, 12-hour hazard summaries, and 7 hourly timelapse frames (`Now` to `+6h`).
+ * @param stations - Coordinates to sample.
+ * @param options - Optional target station highlighter, NWP `modelId`, and AbortSignal.
+ */
 export async function fetchRegionWeather(
   stations: RegionalStation[],
   options?: {
@@ -418,6 +454,7 @@ export async function fetchRegionWeather(
 ): Promise<StationWeatherReading[]> {
   if (stations.length === 0) return [];
 
+  // Task 1: Serialize comma-separated coordinates for Open-Meteo batch lookup
   const lats = stations.map((s) => s.latitude.toFixed(4)).join(',');
   const lons = stations.map((s) => s.longitude.toFixed(4)).join(',');
 
@@ -465,6 +502,7 @@ export async function fetchRegionWeather(
   const raw = await res.json();
   const entries = Array.isArray(raw) ? raw : [raw];
 
+  // Task 2: Normalize each station response, construct 6h timelapse frames, and evaluate hazards
   return stations.map((station, i) => {
     const item = entries[i] ?? entries[0];
     const curr = item.current ?? {};
@@ -558,6 +596,9 @@ export async function fetchRegionWeather(
   });
 }
 
+/**
+ * Parses GeoJSON `Polygon` or `MultiPolygon` alert geometry into Google Maps `{ lat, lng }` ring arrays.
+ */
 function parseGeoJsonPolygon(polygonRaw: unknown): Array<{ lat: number; lng: number }>[] | undefined {
   try {
     const geo = typeof polygonRaw === 'string' ? JSON.parse(polygonRaw) : polygonRaw;
@@ -582,6 +623,11 @@ function parseGeoJsonPolygon(polygonRaw: unknown): Array<{ lat: number; lng: num
   return undefined;
 }
 
+/**
+ * Retrieves official public meteorological warnings at a station coordinate.
+ * Queries Google Weather API `publicAlerts:lookup` first (emitting `gmp-quota-exceeded` on 429),
+ * and falls back to NOAA/NWS active alerts for United States coordinates.
+ */
 export async function fetchOfficialAlerts(
   lat: number,
   lng: number,
@@ -589,6 +635,7 @@ export async function fetchOfficialAlerts(
   apiKey: string | undefined,
   signal?: AbortSignal
 ): Promise<OfficialWeatherAlert[]> {
+  // Task 1: Primary lookup via Google Maps Platform Weather API
   if (apiKey) {
     try {
       const url = new URL('https://weather.googleapis.com/v1/publicAlerts:lookup');
@@ -642,6 +689,7 @@ export async function fetchOfficialAlerts(
     }
   }
 
+  // Task 2: Fallback lookup via NOAA National Weather Service for US stations
   if (country === 'United States') {
     try {
       const nwsRes = await fetch(

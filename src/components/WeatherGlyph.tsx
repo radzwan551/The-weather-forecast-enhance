@@ -1,12 +1,24 @@
+/**
+ * @module components/WeatherGlyph
+ * Custom vector SVG meteorological glyph renderer for daytime, nighttime,
+ * precipitation, fog, snow, and thunderstorm conditions.
+ */
 import React from 'react';
 import { WeatherGlyphKind } from '../utils/weatherCodes';
 
+/** Props accepted by `WeatherGlyph`. */
 interface WeatherGlyphProps {
+  /** Normalized glyph category from `interpretWeatherCode`. */
   kind: WeatherGlyphKind;
+  /** Width and height of the SVG icon in pixels. */
   size?: number;
+  /** Optional extra Tailwind utility classes. */
   className?: string;
 }
 
+/**
+ * Renders a crisp, theme-aware vector weather icon corresponding to `kind`.
+ */
 export const WeatherGlyph: React.FC<WeatherGlyphProps> = ({
   kind,
   size = 24,

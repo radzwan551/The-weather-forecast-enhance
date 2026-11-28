@@ -1,3 +1,8 @@
+/**
+ * @module components/ExtendedForecast
+ * Displays a 7-day daily weather outlook with relative temperature range bars
+ * and expandable per-day telemetry drawers (precipitation volume, wind gusts, UV peak, solar times).
+ */
 import React, { useState } from 'react';
 import { ChevronDown } from 'lucide-react';
 import { DailyForecast, TemperatureUnit } from '../types/weather';
@@ -13,16 +18,21 @@ import {
 } from '../utils/weatherCodes';
 import { WeatherGlyph } from './WeatherGlyph';
 
+/** Props for the `ExtendedForecast` component. */
 interface ExtendedForecastProps {
   daily: DailyForecast[];
   unit: TemperatureUnit;
 }
 
+/**
+ * Renders an accordion list of 7-day forecasts scaled against the weekly temperature span.
+ */
 export const ExtendedForecast: React.FC<ExtendedForecastProps> = ({ daily, unit }) => {
   const [expandedDate, setExpandedDate] = useState<string | null>(daily[0]?.date ?? null);
 
   if (daily.length === 0) return null;
 
+  // Task 1: Compute weekly temperature bounds to position each day's range bar proportionally
   const weekMin = Math.min(...daily.map((d) => convertTempNumber(d.tempMin, unit)));
   const weekMax = Math.max(...daily.map((d) => convertTempNumber(d.tempMax, unit)));
   const weekSpan = Math.max(1, weekMax - weekMin);
@@ -46,6 +56,7 @@ export const ExtendedForecast: React.FC<ExtendedForecastProps> = ({ daily, unit 
 
       <div className="divide-y divide-slate-200 dark:divide-slate-800">
         {daily.map((day, idx) => {
+          // Task 2: Normalize daily min/max offsets and format secondary telemetry metrics
           const info = interpretWeatherCode(day.weatherCode, true);
           const dayMin = convertTempNumber(day.tempMin, unit);
           const dayMax = convertTempNumber(day.tempMax, unit);

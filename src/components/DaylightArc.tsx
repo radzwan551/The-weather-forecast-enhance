@@ -1,23 +1,36 @@
+/**
+ * @module components/DaylightArc
+ * Renders a quadratic Bezier solar trajectory widget displaying sunrise, solar noon,
+ * sunset, remaining daylight duration, and live sun position along the arc.
+ */
 import React from 'react';
 import { formatHourLabel } from '../utils/weatherCodes';
 
+/** Props for the `DaylightArc` component. */
 interface DaylightArcProps {
   sunriseIso: string;
   sunsetIso: string;
   currentTimeIso: string;
 }
 
+/**
+ * Parses an ISO-8601 local timestamp into elapsed minutes since local midnight.
+ */
 function parseMinutesOfDay(iso: string): number {
   const timePart = iso.split('T')[1] || '12:00';
   const [hh, mm] = timePart.split(':').map(Number);
   return (hh || 0) * 60 + (mm || 0);
 }
 
+/**
+ * Visualizes local solar progression between sunrise and sunset on a quadratic Bezier arc.
+ */
 export const DaylightArc: React.FC<DaylightArcProps> = ({
   sunriseIso,
   sunsetIso,
   currentTimeIso,
 }) => {
+  // Task 1: Compute daylight span and normalized progress [0, 1] along the solar window
   const sunriseMin = parseMinutesOfDay(sunriseIso);
   const sunsetMin = parseMinutesOfDay(sunsetIso);
   const currentMin = parseMinutesOfDay(currentTimeIso);
@@ -30,7 +43,7 @@ export const DaylightArc: React.FC<DaylightArcProps> = ({
   const clampedProgress = Math.max(0, Math.min(1, rawProgress));
   const isDaytime = currentMin >= sunriseMin && currentMin <= sunsetMin;
 
-  // Quadratic Bezier arc from (24, 98) through control (160, -14) to (296, 98)
+  // Task 2: Evaluate quadratic Bezier coordinates for the active sun marker
   const p0 = { x: 24, y: 98 };
   const p1 = { x: 160, y: -14 };
   const p2 = { x: 296, y: 98 };
@@ -39,6 +52,7 @@ export const DaylightArc: React.FC<DaylightArcProps> = ({
   const sunX = (1 - t) * (1 - t) * p0.x + 2 * (1 - t) * t * p1.x + t * t * p2.x;
   const sunY = (1 - t) * (1 - t) * p0.y + 2 * (1 - t) * t * p1.y + t * t * p2.y;
 
+  // Task 3: Derive solar noon timestamp and remaining daylight counter
   const solarNoonMin = Math.round((sunriseMin + sunsetMin) / 2);
   const noonHr = String(Math.floor(solarNoonMin / 60)).padStart(2, '0');
   const noonMn = String(solarNoonMin % 60).padStart(2, '0');

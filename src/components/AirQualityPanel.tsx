@@ -1,11 +1,20 @@
+/**
+ * @module components/AirQualityPanel
+ * Renders the US Air Quality Index (AQI) summary card, calibrated gauge bar,
+ * and concentration breakdown for PM2.5, PM10, Ozone (O₃), and NO₂.
+ */
 import React from 'react';
 import { AirQualityData } from '../types/weather';
 import { evaluateAqi } from '../utils/weatherCodes';
 
+/** Props for the `AirQualityPanel` component. */
 interface AirQualityPanelProps {
   airQuality: AirQualityData | null;
 }
 
+/**
+ * Displays surface air quality telemetry or a graceful fallback notice if unavailable.
+ */
 export const AirQualityPanel: React.FC<AirQualityPanelProps> = ({ airQuality }) => {
   if (!airQuality) {
     return (
@@ -20,6 +29,7 @@ export const AirQualityPanel: React.FC<AirQualityPanelProps> = ({ airQuality }) 
     );
   }
 
+  // Task 1: Evaluate US AQI tier and map score onto a clamped 0–200+ gauge percentage
   const evalInfo = evaluateAqi(airQuality.usAqi);
   const aqiPct = Math.min(100, Math.max(4, (airQuality.usAqi / 200) * 100));
 
@@ -30,6 +40,7 @@ export const AirQualityPanel: React.FC<AirQualityPanelProps> = ({ airQuality }) 
         ? 'text-amber-700 dark:text-amber-400'
         : 'text-rose-700 dark:text-rose-400';
 
+  // Task 2: Configure per-pollutant reference ceilings for progress meters
   const pollutants = [
     { label: 'PM2.5', value: airQuality.pm25, unit: 'μg/m³', max: 75 },
     { label: 'PM10', value: airQuality.pm10, unit: 'μg/m³', max: 150 },
