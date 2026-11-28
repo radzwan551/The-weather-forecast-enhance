@@ -1,5 +1,9 @@
 # Cirrus Weather
 
+GitHub Repository: https://github.com/radzwan551/The-weather-forecast-enhance
+
+Live app: https://the-weather-forecast-enhance.vercel.app/
+
 Cirrus Weather is a meteorological dashboard and interactive regional map web application built with React, TypeScript, Tailwind CSS, Open-Meteo, and the Google Maps Platform.
 
 ## Synopsis
